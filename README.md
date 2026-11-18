@@ -93,7 +93,7 @@ To see what the app is holding in state: `cat ~/Library/Application\ Support/lit
 | Bold / Italic | ⌘B / ⌘I |
 | Toggle bullet on the current line(s) | ⇧⌘8 |
 | Indent / outdent line(s) | Tab / Shift-Tab |
-| Find | ⌘F |
+| Find (again to close the panel, or Escape) | ⌘F |
 | Toggle sidebar | ⌘\ |
 | Rendered / Raw | top bar, or ⌘/ |
 | Check spelling | View > Check Spelling (on by default); right-click a marked word for suggestions or Add to Dictionary |

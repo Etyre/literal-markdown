@@ -9,7 +9,7 @@ import {
   drawSelection, dropCursor, highlightActiveLine, highlightTrailingWhitespace,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentMore, indentLess, undo, redo } from '@codemirror/commands';
-import { search, searchKeymap, openSearchPanel, setSearchQuery, SearchQuery } from '@codemirror/search';
+import { search, searchKeymap, openSearchPanel, closeSearchPanel, searchPanelOpen, setSearchQuery, SearchQuery } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, indentUnit } from '@codemirror/language';
 import { merge3, isConflictMarker } from './merge.js';
@@ -461,6 +461,9 @@ function withFindDraft(state) {
   return state.update({ effects: setSearchQuery.of(new SearchQuery(draft)) }).state;
 }
 
+// ⌘F opens the Find panel, and closes it when it is already open (Escape closes it too).
+const toggleFind = (v) => (searchPanelOpen(v.state) ? closeSearchPanel(v) : openSearchPanel(v));
+
 function makeState(text) {
   return withFindDraft(EditorState.create({
     doc: text,
@@ -492,6 +495,8 @@ function makeState(text) {
         { key: 'Ctrl-i', run: (v) => { toggleWrap(v, '_'); return true; } },
         { key: 'Tab', run: indentMore },
         { key: 'Shift-Tab', run: indentLess },
+        // Before searchKeymap, whose Mod-f only ever opens. The scope makes it work from the panel's own fields.
+        { key: 'Mod-f', run: toggleFind, scope: 'editor search-panel' },
         ...searchKeymap,
         ...historyKeymap,
         ...defaultKeymap,
@@ -909,7 +914,7 @@ async function boot() {
       case 'rename': if (current.file) { await revealInTree(current.file); startRename(current.file); } return;
       case 'undo': undo(view); return;
       case 'redo': redo(view); return;
-      case 'find': openSearchPanel(view); return;
+      case 'find': toggleFind(view); return;
       case 'bold': toggleWrap(view, '**'); return;
       case 'italic': toggleWrap(view, '_'); return;
       case 'bullet': toggleBullet(view); return;
