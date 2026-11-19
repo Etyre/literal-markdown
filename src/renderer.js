@@ -12,7 +12,7 @@ import { defaultKeymap, history, historyKeymap, indentMore, indentLess, undo, re
 import { search, searchKeymap, openSearchPanel, closeSearchPanel, searchPanelOpen, setSearchQuery, SearchQuery } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, ensureSyntaxTree, indentUnit } from '@codemirror/language';
-import { merge3, isConflictMarker } from './merge.js';
+import { merge3, isConflictMarker, CONFLICT_START } from './merge.js';
 
 const api = window.literal;
 const INDENT = '  ';
@@ -620,7 +620,10 @@ async function saveAs() {
 // document in place: a three-way merge of what was loaded, what is in the editor and what
 // is now on disk. Edits to different lines all survive; the cursor, scroll and undo history
 // stay put. Where both changed the same lines, both versions are kept between conflict
-// markers so nothing is lost silently.
+// markers so nothing is lost silently. A merge that leaves new conflicts is written straight
+// back to the file: the disk is the only place the other program can see them, and it
+// resolves them the way the person does, by editing those lines (which arrives here as an
+// ordinary change on disk). This is the one time the file is written without a Save.
 let merging = null;
 async function mergeFromDisk(file) {
   if (merging) { merging = 'again'; return; }
@@ -636,8 +639,20 @@ async function mergeFromDisk(file) {
     const changes = edits.map((e) => lineEditToChange(view.state.doc, e));
     current.savedText = text;
     view.dispatch({ changes, annotations: Transaction.addToHistory.of(false), userEvent: 'disk' });
-    setDirty(view.state.doc.toString() !== text);
-    if (conflicts) notice(`Changed on disk: ${conflicts} conflict${conflicts > 1 ? 's' : ''} marked in the text`, true);
+    const merged = view.state.doc.toString();
+    let written = false;
+    if (conflicts) {
+      // Not if the file moved on while we merged: the next round merges that first.
+      let now = null;
+      try { now = await api.readFile(file); } catch {}
+      if (now === text && file === current.file) {
+        try { await api.writeFile(file, merged); current.savedText = merged; written = true; }
+        catch (err) { console.error('could not write conflicts to disk', err); }
+      } else merging = 'again';
+    }
+    setDirty(view.state.doc.toString() !== current.savedText);
+    const open = merged.split('\n').filter((l) => l === CONFLICT_START).length;   // counts ones left from earlier merges too
+    if (open) notice(`Changed on disk: ${open} conflict${open > 1 ? 's' : ''} marked in the text${written ? ' and saved to the file' : ''}`, true);
     else notice(dirty ? 'Changed on disk: merged with your edits' : 'Reloaded from disk');
   } finally {
     const again = merging === 'again';

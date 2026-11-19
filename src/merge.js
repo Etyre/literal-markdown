@@ -52,9 +52,11 @@ export function diffLines(a, b) {
   return hunks;
 }
 
-export const CONFLICT_START = '<<<<<<< yours (unsaved in editor)';
-export const CONFLICT_MID = '======= theirs (on disk)';
-export const CONFLICT_END = '>>>>>>> end of conflict';
+// The markers are written into the file itself, where the other program (an agent) reads them
+// with no other context, so each line says whose text follows and what to do about it.
+export const CONFLICT_START = '<<<<<<< typed in the Literal editor';
+export const CONFLICT_MID = '======= written to the file on disk';
+export const CONFLICT_END = '>>>>>>> end of conflict: keep one version (or combine them) and delete these three marker lines';
 export const isConflictMarker = (line) => line === CONFLICT_START || line === CONFLICT_MID || line === CONFLICT_END;
 
 // Three-way merge of `theirs` into `ours`, both derived from `base` (arrays of lines).

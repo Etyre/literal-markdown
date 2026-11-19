@@ -117,9 +117,19 @@ If the open file changes on disk, the change is folded into the window in place,
 
 - Changes to different lines all survive. Your cursor, scroll position and undo history stay put, and undo only ever undoes your own typing.
 - With no unsaved edits the file is simply reloaded, again without moving the cursor.
-- Where you and the disk changed the same lines, both versions are kept in the text between `<<<<<<< yours (unsaved in editor)`, `======= theirs (on disk)` and `>>>>>>> end of conflict` markers, and the status bar says so. Delete the version you don't want and save.
+- Where you and the disk changed the same lines, both versions are kept in the text between three marker lines, and the status bar says how many conflicts are open:
 
-Nothing is written back until you save, so a save always contains both your edits and the agent's.
+  ```
+  <<<<<<< typed in the Literal editor
+  your version
+  ======= written to the file on disk
+  the agent's version
+  >>>>>>> end of conflict: keep one version (or combine them) and delete these three marker lines
+  ```
+
+A merge that leaves a new conflict is saved to the file at once, markers and all, together with whatever else you had typed. The file is the only thing the agent can see, so this is what lets it notice the conflict (its next read or edit of the file shows the markers, which say what they are) and resolve it by editing those lines like any other text. Its resolution comes back as an ordinary change on disk and replaces the conflict in the window. You can resolve it yourself the same way: delete the version you don't want and the marker lines, then save.
+
+This is the only time Literal writes the file without you saving. A merge with no conflict writes nothing, so your other unsaved edits stay unsaved until you save or until a conflict forces the write. To make an agent handle these well, tell it (in its instructions file) that a block starting `<<<<<<< typed in the Literal editor` is a pending conflict with the person's own typing and should be resolved, not overwritten.
 
 ## Settings that matter
 
