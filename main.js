@@ -16,6 +16,7 @@ const path = require('path');
 // every open window so all of them come back on the next launch.
 const windows = new Map();   // BrowserWindow -> { state, dirty, watcher, closeAfterSave, quitAfterClose }
 let globalRaw = false;       // Rendered / Raw is one preference shared by all windows
+let globalLineNumbers = false;   // View > Line Numbers, shared by every window
 let globalSpell = true;      // Check Spelling, likewise shared; macOS's own spellchecker does the work
 let quitting = false;
 let pendingOpenPaths = [];   // files macOS asked us to open before the app was ready
@@ -46,7 +47,7 @@ function persistNow() {
   clearTimeout(persistTimer);
   // Never write an empty window list: the last window's state is what the next launch restores.
   if (!windows.size) return;
-  const st = { raw: globalRaw, spell: globalSpell, windows: [...windows.values()].map((r) => r.state) };
+  const st = { raw: globalRaw, spell: globalSpell, lineNumbers: globalLineNumbers, windows: [...windows.values()].map((r) => r.state) };
   try { fs.writeFileSync(statePath(), JSON.stringify(st)); } catch {}
 }
 
@@ -239,6 +240,10 @@ function buildMenu() {
         { label: 'Show / Hide Files Sidebar', accelerator: 'CmdOrCtrl+\\', click: () => send('toggle-sidebar') },
         { label: 'Show / Hide Outline', accelerator: 'Shift+CmdOrCtrl+\\', click: () => send('toggle-outline') },
         { label: 'Toggle Rendered / Raw', accelerator: 'CmdOrCtrl+/', click: () => send('toggle-raw') },
+        { label: 'Line Numbers', type: 'checkbox', checked: globalLineNumbers, accelerator: 'Shift+CmdOrCtrl+L', click: (item) => {
+          globalLineNumbers = item.checked; persist();
+          for (const w of windows.keys()) if (!w.isDestroyed()) w.webContents.send('line-numbers', globalLineNumbers);
+        } },
         { label: 'Check Spelling', type: 'checkbox', checked: globalSpell, click: (item) => {
           globalSpell = item.checked; persist();
           for (const w of windows.keys()) if (!w.isDestroyed()) w.webContents.send('spellcheck', globalSpell);
@@ -314,7 +319,7 @@ ipcMain.handle('list-folder', (_e, folder) => listDir(folder));
 ipcMain.handle('probe-file', (_e, file) => probeFile(file));
 ipcMain.handle('open-path', (_e, file) => shell.openPath(file));
 ipcMain.handle('open-new-window', (_e, file) => { newWindow({ file }); });
-ipcMain.handle('get-state', (e) => { const rec = recOf(e.sender); return { ...(rec ? rec.state : {}), raw: globalRaw, spell: globalSpell }; });
+ipcMain.handle('get-state', (e) => { const rec = recOf(e.sender); return { ...(rec ? rec.state : {}), raw: globalRaw, spell: globalSpell, lineNumbers: globalLineNumbers }; });
 ipcMain.handle('set-state', (e, patch) => {
   const { raw, ...rest } = patch;
   if (raw !== undefined) globalRaw = !!raw;
@@ -402,6 +407,7 @@ app.whenReady().then(() => {
   const st = loadState();
   globalRaw = !!st.raw;
   globalSpell = st.spell !== false;
+  globalLineNumbers = !!st.lineNumbers;
   buildMenu();   // after the state, so the Check Spelling checkbox shows the saved choice
   const arg = process.argv.slice(app.isPackaged ? 1 : 2).find((a) => !a.startsWith('-'));
   if (arg) pendingOpenPaths.push(path.resolve(arg));

@@ -6,7 +6,7 @@
 import { EditorState, EditorSelection, Compartment, Transaction } from '@codemirror/state';
 import {
   EditorView, keymap, Decoration, ViewPlugin, WidgetType,
-  drawSelection, dropCursor, highlightActiveLine, highlightTrailingWhitespace,
+  drawSelection, dropCursor, highlightActiveLine, highlightTrailingWhitespace, lineNumbers,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentMore, indentLess, undo, redo } from '@codemirror/commands';
 import { search, searchKeymap, openSearchPanel, closeSearchPanel, searchPanelOpen, setSearchQuery, SearchQuery } from '@codemirror/search';
@@ -420,6 +420,10 @@ const viewMode = new Compartment();
 const spell = new Compartment();
 const spellAttrs = (on) => EditorView.contentAttributes.of({ spellcheck: on ? 'true' : 'false', autocorrect: 'off', autocapitalize: 'off' });
 let spellOn = true;
+// View > Line Numbers: a gutter of file line numbers, in Rendered and Raw alike. Every line of
+// the file is a line on screen, so the numbers are the ones an agent or an error message uses.
+const gutter = new Compartment();
+let lineNumbersOn = false;
 let view;
 
 // Fonts and the active line are set here rather than in styles.css because
@@ -429,6 +433,8 @@ const theme = EditorView.theme({
   '.cm-scroller': { fontFamily: 'var(--prose-font)', lineHeight: '1.6', padding: '20px 0 40vh' },
   '.cm-content': { maxWidth: '720px', margin: '0 auto', padding: '0 48px', caretColor: 'var(--fg)' },
   '.cm-line': { padding: '0' },
+  '.cm-gutters': { backgroundColor: 'transparent', border: 'none', color: 'var(--muted)', fontFamily: 'var(--mono-font)', fontSize: '11.5px' },
+  '.cm-lineNumbers .cm-gutterElement': { padding: '0 6px 0 14px', minWidth: '3ch', opacity: '0.75', lineHeight: '27.2px' },   // 17px x 1.6: level with the first row of an ordinary line
   '.cm-activeLine': { backgroundColor: 'transparent' },
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--fg)', borderLeftWidth: '2px' },
   '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground': { backgroundColor: 'var(--selection)' },
@@ -481,6 +487,7 @@ function makeState(text) {
       markdown({ base: markdownLanguage, addKeymap: false }),
       viewMode.of(rendered),
       spell.of(spellAttrs(spellOn)),
+      gutter.of(lineNumbersOn ? lineNumbers() : []),
       selectHiddenPrefix,
       keymap.of([
         { key: 'Enter', run: insertNewline },
@@ -1021,6 +1028,7 @@ async function boot() {
   api.onOpenPath((file) => { openedFromOS = true; openFile(file); });   // routed here by the main process
   api.onFileChanged((file) => { if (file === current.file) mergeFromDisk(file); });
   api.onPathRenamed(onPathRenamed);
+  api.onLineNumbers((on) => { lineNumbersOn = on; view.dispatch({ effects: gutter.reconfigure(on ? lineNumbers() : []) }); });
   api.onSpellcheck((on) => { spellOn = on; view.dispatch({ effects: spell.reconfigure(spellAttrs(on)) }); });
 
   // drag & drop a file onto the window
@@ -1034,6 +1042,8 @@ async function boot() {
   const st = await api.getState();
   preferRaw = !!st.raw;
   spellOn = st.spell !== false;
+  lineNumbersOn = !!st.lineNumbers;
+  view.dispatch({ effects: gutter.reconfigure(lineNumbersOn ? lineNumbers() : []) });
   view.dispatch({ effects: spell.reconfigure(spellAttrs(spellOn)) });
   applyRaw(preferRaw);
   if (st.sidebarHidden) setSidebar(false);

@@ -19,7 +19,7 @@ The Electron main process (`main.js`) owns windows, the menu, file dialogs, file
 
 Rendered mode is a set of CodeMirror decorations computed from the Markdown syntax tree: line-level markup (`#`, `>`, fences, rules) is hidden except on structural lines when the cursor is on them, inline markup is hidden unless the cursor is inside the span, bullets and checkboxes are replaced by widgets, and each list item's wrapped lines are indented by the width of what stands before its text. Raw mode is the same editor with those decorations switched off through a `Compartment`, and a monospace font. Nothing in either mode changes the document text; only typing and the explicit commands (bold, italic, bullet, indent, checkbox click) do.
 
-Persistence: the main process writes `state.json` (every window's file, folder, expanded folders, which sidebars are hidden, bounds, and the shared Rendered/Raw preference) 200 ms after any change and again on quit. On launch every window from last time is recreated; files macOS asks to open (`open-file` event or a command-line argument) focus the window that already shows them or open a new one. If the open file changes on disk while the window has no unsaved edits, it is reloaded in place.
+Persistence: the main process writes `state.json` (every window's file, folder, expanded folders, which sidebars are hidden, bounds, and the shared Rendered/Raw, Line Numbers and Check Spelling preferences) 200 ms after any change and again on quit. On launch every window from last time is recreated; files macOS asks to open (`open-file` event or a command-line argument) focus the window that already shows them or open a new one. If the open file changes on disk while the window has no unsaved edits, it is reloaded in place.
 
 The Find panel (⌘F) is the only text input besides the document itself. Its search and replace text and its options are saved to `localStorage` on every change and restored into the editor state before the panel is shown, so a half-typed search survives switching files, closing the panel and relaunching. The document itself is the file, so it is deliberately not treated as a draft: closing a window with unsaved edits asks Save / Don't Save / Cancel instead.
 
@@ -98,6 +98,7 @@ To see what the app is holding in state: `cat ~/Library/Application\ Support/lit
 | Show / hide the outline | ⇧⌘\, View menu, or its `«` button and **Outline »** in the top bar |
 | Jump to a heading | click it in the outline |
 | Rendered / Raw | top bar, or ⌘/ |
+| Line numbers | View > Line Numbers, or ⇧⌘L (off by default; applies to every window and is remembered) |
 | Check spelling | View > Check Spelling (on by default); right-click a marked word for suggestions or Add to Dictionary |
 | Open a link | ⌘-click |
 

@@ -26,5 +26,6 @@ contextBridge.exposeInMainWorld('literal', {
   onOpenPath: (cb) => ipcRenderer.on('open-path', (_e, file) => cb(file)),
   onFileChanged: (cb) => ipcRenderer.on('file-changed', (_e, file) => cb(file)),
   onPathRenamed: (cb) => ipcRenderer.on('path-renamed', (_e, from, to) => cb(from, to)),
+  onLineNumbers: (cb) => ipcRenderer.on('line-numbers', (_e, on) => cb(on)),
   onSpellcheck: (cb) => ipcRenderer.on('spellcheck', (_e, on) => cb(on)),
 });
