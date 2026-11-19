@@ -11,7 +11,7 @@ import {
 import { defaultKeymap, history, historyKeymap, indentMore, indentLess, undo, redo } from '@codemirror/commands';
 import { search, searchKeymap, openSearchPanel, closeSearchPanel, searchPanelOpen, setSearchQuery, SearchQuery } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { syntaxTree, indentUnit } from '@codemirror/language';
+import { syntaxTree, ensureSyntaxTree, indentUnit } from '@codemirror/language';
 import { merge3, isConflictMarker } from './merge.js';
 
 const api = window.literal;
@@ -504,6 +504,7 @@ function makeState(text) {
       EditorView.updateListener.of((u) => {
         if (u.docChanged) setDirty(u.state.doc.toString() !== current.savedText);
         if (u.docChanged || u.selectionSet) updateStatus();
+        if (u.docChanged) scheduleOutline(); else if (u.selectionSet) markOutlineActive();
         for (const tr of u.transactions) for (const ef of tr.effects) if (ef.is(setSearchQuery)) saveFindDraft(ef.value);
       }),
       EditorView.domEventHandlers({
@@ -568,7 +569,7 @@ async function loadFile(file) {
   api.setDirty(false, file);
   api.watchFile(file);
   applyRaw(isMarkdown(file) ? preferRaw : true);
-  updateTitle(); updateStatus(); markActive();
+  updateTitle(); updateStatus(); markActive(); updateOutline();
   api.setState({ file });
   // The sidebar always shows the folder the open file is in.
   const folder = file.slice(0, file.lastIndexOf('/'));
@@ -608,7 +609,7 @@ async function saveAs() {
   current.savedText = text;
   dirty = true; setDirty(false);
   api.watchFile(file); api.notifySaved();
-  updateTitle();
+  updateTitle(); updateOutline();   // the new name may or may not be Markdown
   if (!current.folder || !file.startsWith(current.folder)) await loadFolder(file.slice(0, file.lastIndexOf('/'))); else await refreshFolder();
   markActive();
   return true;
@@ -868,6 +869,77 @@ function setSidebar(visible) {
   api.setState({ sidebarHidden: !visible });
 }
 
+// ---------- outline (right sidebar) ----------
+// The open document's headings, read from the same syntax tree the Rendered decorations use,
+// so a `#` inside a code block is never listed. Click one to jump to it; the section the
+// cursor is in is highlighted. Only Markdown files have an outline: in any other text file a
+// `#` line is a comment, not a heading.
+let outlineItems = [];   // [{ from, level, text }] in document order
+let outlineTimer = null;
+function scheduleOutline() { clearTimeout(outlineTimer); outlineTimer = setTimeout(updateOutline, 150); }
+function updateOutline() {
+  clearTimeout(outlineTimer);
+  const list = $('outline-list');
+  if ($('outline').classList.contains('hidden')) return;   // rebuilt when it is shown again
+  outlineItems = [];
+  const state = view.state;
+  if (!current.file || isMarkdown(current.file)) {
+    // syntaxTree alone may stop short of the end of a long document that was just loaded.
+    const tree = ensureSyntaxTree(state, state.doc.length, 200) || syntaxTree(state);
+    tree.iterate({ enter(n) {
+      const m = /^(?:ATX|Setext)Heading(\d)$/.exec(n.name);
+      if (!m) return;
+      const text = state.doc.lineAt(n.from).text.replace(/^\s*#{1,6}\s*/, '').replace(/\s+#+\s*$/, '')
+        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*|~~|`/g, '').trim();   // a label, so without the inline markup
+      outlineItems.push({ from: n.from, level: Number(m[1]), text: text || '(empty heading)' });
+      return false;
+    } });
+  }
+  list.textContent = '';
+  if (!outlineItems.length) {
+    const li = document.createElement('li');
+    li.className = 'empty';
+    li.textContent = current.file && !isMarkdown(current.file) ? 'Not a Markdown file' : 'No headings';
+    list.appendChild(li);
+    return;
+  }
+  // Indent relative to the shallowest heading, so a document that starts at ## is not pushed in.
+  const top = Math.min(...outlineItems.map((h) => h.level));
+  outlineItems.forEach((h, i) => {
+    const li = document.createElement('li');
+    li.textContent = h.text;
+    li.title = h.text;
+    li.dataset.index = i;
+    li.style.setProperty('--depth', h.level - top);
+    if (h.level === top) li.classList.add('top');
+    list.appendChild(li);
+  });
+  markOutlineActive();
+}
+function markOutlineActive() {
+  if (!outlineItems.length || $('outline').classList.contains('hidden')) return;
+  const head = view.state.selection.main.head;
+  let active = -1;
+  for (let i = 0; i < outlineItems.length && outlineItems[i].from <= head; i++) active = i;
+  $('outline-list').childNodes.forEach((li, i) => {
+    li.classList.toggle('active', i === active);
+    if (i === active) li.scrollIntoView({ block: 'nearest' });
+  });
+}
+function jumpToHeading(i) {
+  const h = outlineItems[i];
+  if (!h) return;
+  const pos = Math.min(h.from, view.state.doc.length);
+  view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: 'start', yMargin: 12 }) });
+  view.focus();
+}
+function setOutline(visible) {
+  $('outline').classList.toggle('hidden', !visible);
+  $('outline-handle').classList.toggle('hidden', visible);
+  api.setState({ outlineHidden: !visible });
+  if (visible) updateOutline();
+}
+
 // ---------- Rendered / Raw ----------
 // Rendered shows the document as a page; Raw shows the exact source text in monospace.
 // Both edit the same text, so switching never changes the file.
@@ -902,6 +974,9 @@ async function boot() {
   $('sidebar-collapse').addEventListener('click', () => setSidebar(false));
   $('new-file').addEventListener('click', newDocument);
   $('sidebar-handle').addEventListener('click', () => setSidebar(true));
+  $('outline-collapse').addEventListener('click', () => setOutline(false));
+  $('outline-handle').addEventListener('click', () => setOutline(true));
+  $('outline-list').addEventListener('click', (e) => { const li = e.target.closest('li[data-index]'); if (li) jumpToHeading(Number(li.dataset.index)); });
   $('mode-rendered').addEventListener('click', () => chooseMode(false));
   $('mode-raw').addEventListener('click', () => chooseMode(true));
 
@@ -919,6 +994,7 @@ async function boot() {
       case 'italic': toggleWrap(view, '_'); return;
       case 'bullet': toggleBullet(view); return;
       case 'toggle-sidebar': setSidebar($('sidebar').classList.contains('hidden')); return;
+      case 'toggle-outline': setOutline($('outline').classList.contains('hidden')); return;
       case 'toggle-raw': return toggleRaw();
     }
   });
@@ -942,12 +1018,14 @@ async function boot() {
   view.dispatch({ effects: spell.reconfigure(spellAttrs(spellOn)) });
   applyRaw(preferRaw);
   if (st.sidebarHidden) setSidebar(false);
+  if (st.outlineHidden) setOutline(false);
   if (st.folder) await loadFolder(st.folder, st.expanded || []);
   if (st.file && !openedFromOS) {
     // A folder remembered as the file (older builds did this) is shown as the sidebar instead.
     if ((await api.probeFile(st.file)) === 'dir') { await loadFolder(st.file); api.setState({ file: null }); }
     else { try { await loadFile(st.file); } catch {} }
   }
+  updateOutline();
   view.focus();
 }
 boot();

@@ -52,7 +52,7 @@ function persistNow() {
 
 // ---------- windows ----------
 function createWindow(initial = {}) {
-  const state = { file: null, folder: null, expanded: [], sidebarHidden: false, ...initial };
+  const state = { file: null, folder: null, expanded: [], sidebarHidden: false, outlineHidden: false, ...initial };
   // A new window opens offset from the focused one so it is obviously a second window.
   let bounds = state.bounds;
   if (!bounds) {
@@ -183,7 +183,7 @@ async function openDialog(folder) {
 function newWindow(extra = {}) {
   const focused = focusedWindow();
   const from = focused ? windows.get(focused).state : {};
-  return createWindow({ folder: from.folder, expanded: from.expanded, sidebarHidden: from.sidebarHidden, ...extra });
+  return createWindow({ folder: from.folder, expanded: from.expanded, sidebarHidden: from.sidebarHidden, outlineHidden: from.outlineHidden, ...extra });
 }
 
 // ---------- menu ----------
@@ -236,7 +236,8 @@ function buildMenu() {
     {
       label: 'View',
       submenu: [
-        { label: 'Toggle Sidebar', accelerator: 'CmdOrCtrl+\\', click: () => send('toggle-sidebar') },
+        { label: 'Show / Hide Files Sidebar', accelerator: 'CmdOrCtrl+\\', click: () => send('toggle-sidebar') },
+        { label: 'Show / Hide Outline', accelerator: 'Shift+CmdOrCtrl+\\', click: () => send('toggle-outline') },
         { label: 'Toggle Rendered / Raw', accelerator: 'CmdOrCtrl+/', click: () => send('toggle-raw') },
         { label: 'Check Spelling', type: 'checkbox', checked: globalSpell, click: (item) => {
           globalSpell = item.checked; persist();

@@ -33,11 +33,12 @@ body { background: var(--bg); color: var(--fg); font-family: var(--prose-font); 
 #sidebar-head { padding: 44px 12px 8px 14px; display: flex; align-items: baseline; gap: 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 #folder-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #choose-folder { -webkit-app-region: no-drag; font: inherit; font-size: 11px; text-transform: none; letter-spacing: 0; color: var(--accent); background: none; border: 0; cursor: pointer; padding: 0; }
-#sidebar-collapse { -webkit-app-region: no-drag; flex: none; font: inherit; font-size: 15px; line-height: 1; color: var(--muted); background: none; border: 0; cursor: pointer; padding: 0 2px; }
-#sidebar-collapse:hover { color: var(--fg); }
-#sidebar-handle { font: inherit; font-size: 15px; line-height: 1; color: var(--muted); background: var(--sidebar-bg); border: 1px solid var(--faint); border-radius: 4px; padding: 3px 7px; cursor: pointer; -webkit-app-region: no-drag; }
-#sidebar-handle:hover { color: var(--fg); }
-#sidebar-handle.hidden { display: none; }
+#sidebar-collapse, #outline-collapse { -webkit-app-region: no-drag; flex: none; font: inherit; font-size: 15px; line-height: 1; color: var(--muted); background: none; border: 0; cursor: pointer; padding: 0 2px; }
+#sidebar-collapse:hover, #outline-collapse:hover { color: var(--fg); }
+#sidebar-handle, #outline-handle { font: inherit; font-size: 15px; line-height: 1; color: var(--muted); background: var(--sidebar-bg); border: 1px solid var(--faint); border-radius: 4px; padding: 3px 7px; cursor: pointer; -webkit-app-region: no-drag; }
+#sidebar-handle:hover, #outline-handle:hover { color: var(--fg); }
+#sidebar-handle.hidden, #outline-handle.hidden { display: none; }
+#outline-handle { margin-left: 8px; }
 
 /* The + at the bottom of the sidebar: a new document in the open file's folder. */
 #sidebar-foot { flex: none; display: flex; padding: 4px 8px 6px; border-top: 1px solid var(--faint); }
@@ -68,6 +69,18 @@ body { background: var(--bg); color: var(--fg); font-family: var(--prose-font); 
 #file-list li.file.active > .row { background: rgba(127,127,127,0.18); color: var(--fg); }
 /* The name being renamed, in place of the row's label. */
 #file-list input.rename { flex: 1; min-width: 0; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--accent); border-radius: 3px; padding: 0 3px; margin: -1px 0; outline: none; -webkit-user-select: text; }
+
+/* ---------- outline (right sidebar): the open document's headings ---------- */
+#outline { width: 220px; flex: none; background: var(--sidebar-bg); color: var(--sidebar-fg); display: flex; flex-direction: column; border-left: 1px solid var(--faint); -webkit-app-region: drag; }
+#outline.hidden { display: none; }
+#outline-head { padding: 44px 14px 8px 10px; display: flex; align-items: baseline; gap: 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+#outline-list { list-style: none; margin: 0; padding: 0 0 20px; flex: 1; min-height: 0; overflow-y: auto; -webkit-app-region: no-drag; }
+#outline-list li { padding: 4px 12px 4px calc(14px + var(--depth, 0) * 12px); font-size: 13px; cursor: default; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-user-select: none; }
+#outline-list li.top { font-weight: 600; }
+#outline-list li:hover { background: rgba(127,127,127,0.10); }
+#outline-list li.active { background: rgba(127,127,127,0.18); color: var(--fg); }
+#outline-list li.empty { color: var(--muted); font-style: italic; }
+#outline-list li.empty:hover { background: none; }
 
 /* ---------- editor area ---------- */
 #main { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; }
