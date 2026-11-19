@@ -863,13 +863,16 @@ function markActive() {
   for (const li of $('file-list').querySelectorAll('li.file')) li.classList.toggle('active', li.dataset.path === current.file);
 }
 
+// The column both sidebars share goes away when neither is shown.
+function syncLeft() { $('left').classList.toggle('hidden', $('sidebar').classList.contains('hidden') && $('outline').classList.contains('hidden')); }
 function setSidebar(visible) {
   $('sidebar').classList.toggle('hidden', !visible);
   $('sidebar-handle').classList.toggle('hidden', visible);
+  syncLeft();
   api.setState({ sidebarHidden: !visible });
 }
 
-// ---------- outline (right sidebar) ----------
+// ---------- outline (under the file tree) ----------
 // The open document's headings, read from the same syntax tree the Rendered decorations use,
 // so a `#` inside a code block is never listed. Click one to jump to it; the section the
 // cursor is in is highlighted. Only Markdown files have an outline: in any other text file a
@@ -936,6 +939,7 @@ function jumpToHeading(i) {
 function setOutline(visible) {
   $('outline').classList.toggle('hidden', !visible);
   $('outline-handle').classList.toggle('hidden', visible);
+  syncLeft();
   api.setState({ outlineHidden: !visible });
   if (visible) updateOutline();
 }

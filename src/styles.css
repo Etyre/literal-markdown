@@ -28,17 +28,21 @@ body { background: var(--bg); color: var(--fg); font-family: var(--prose-font); 
 #app { display: flex; height: 100%; }
 
 /* ---------- sidebar ---------- */
-#sidebar { width: 240px; flex: none; background: var(--sidebar-bg); color: var(--sidebar-fg); display: flex; flex-direction: column; border-right: 1px solid var(--faint); -webkit-app-region: drag; }
+/* One column on the left holds both: the file tree on top, the outline under it, half the
+   height each. Hiding one gives the other the whole column; hiding both removes the column. */
+#left { width: 240px; flex: none; display: flex; flex-direction: column; background: var(--sidebar-bg); color: var(--sidebar-fg); border-right: 1px solid var(--faint); }
+#left.hidden { display: none; }
+#sidebar { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; -webkit-app-region: drag; }
 #sidebar.hidden { display: none; }
 #sidebar-head { padding: 44px 12px 8px 14px; display: flex; align-items: baseline; gap: 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 #folder-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #choose-folder { -webkit-app-region: no-drag; font: inherit; font-size: 11px; text-transform: none; letter-spacing: 0; color: var(--accent); background: none; border: 0; cursor: pointer; padding: 0; }
 #sidebar-collapse, #outline-collapse { -webkit-app-region: no-drag; flex: none; font: inherit; font-size: 15px; line-height: 1; color: var(--muted); background: none; border: 0; cursor: pointer; padding: 0 2px; }
 #sidebar-collapse:hover, #outline-collapse:hover { color: var(--fg); }
-#sidebar-handle, #outline-handle { font: inherit; font-size: 15px; line-height: 1; color: var(--muted); background: var(--sidebar-bg); border: 1px solid var(--faint); border-radius: 4px; padding: 3px 7px; cursor: pointer; -webkit-app-region: no-drag; }
+#sidebar-handle, #outline-handle { font: inherit; font-size: 12px; line-height: 1; color: var(--muted); background: var(--sidebar-bg); border: 1px solid var(--faint); border-radius: 4px; padding: 3px 7px; cursor: pointer; -webkit-app-region: no-drag; }
 #sidebar-handle:hover, #outline-handle:hover { color: var(--fg); }
 #sidebar-handle.hidden, #outline-handle.hidden { display: none; }
-#outline-handle { margin-left: 8px; }
+#outline-handle { margin-left: 6px; }
 
 /* The + at the bottom of the sidebar: a new document in the open file's folder. */
 #sidebar-foot { flex: none; display: flex; padding: 4px 8px 6px; border-top: 1px solid var(--faint); }
@@ -49,7 +53,7 @@ body { background: var(--bg); color: var(--fg); font-family: var(--prose-font); 
 /* Sits under the hidden macOS title bar. When the sidebar is hidden the traffic lights
    overlap its left end, so it starts further right. */
 #topbar { flex: none; height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 6px 14px 0; -webkit-app-region: drag; -webkit-user-select: none; }
-#sidebar.hidden + #main #topbar { padding-left: 84px; }
+#left.hidden + #main #topbar { padding-left: 84px; }
 #mode-switch { margin-left: auto; display: flex; padding: 2px; border-radius: 7px; background: rgba(127,127,127,0.14); -webkit-app-region: no-drag; }
 #mode-switch .mode { font: inherit; font-size: 12px; font-weight: 500; line-height: 1; color: var(--muted); background: none; border: 0; border-radius: 5px; padding: 5px 10px; cursor: pointer; }
 #mode-switch .mode:hover { color: var(--fg); }
@@ -70,10 +74,14 @@ body { background: var(--bg); color: var(--fg); font-family: var(--prose-font); 
 /* The name being renamed, in place of the row's label. */
 #file-list input.rename { flex: 1; min-width: 0; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--accent); border-radius: 3px; padding: 0 3px; margin: -1px 0; outline: none; -webkit-user-select: text; }
 
-/* ---------- outline (right sidebar): the open document's headings ---------- */
-#outline { width: 220px; flex: none; background: var(--sidebar-bg); color: var(--sidebar-fg); display: flex; flex-direction: column; border-left: 1px solid var(--faint); -webkit-app-region: drag; }
+/* ---------- outline (under the file tree): the open document's headings ---------- */
+#outline { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--faint); }
 #outline.hidden { display: none; }
-#outline-head { padding: 44px 14px 8px 10px; display: flex; align-items: baseline; gap: 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+#outline-head { padding: 10px 12px 8px 14px; display: flex; align-items: baseline; gap: 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+#outline-head span { flex: 1; }
+/* With the file tree hidden the outline is at the top, under the traffic lights. */
+#sidebar.hidden + #outline { border-top: 0; -webkit-app-region: drag; }
+#sidebar.hidden + #outline #outline-head { padding-top: 44px; }
 #outline-list { list-style: none; margin: 0; padding: 0 0 20px; flex: 1; min-height: 0; overflow-y: auto; -webkit-app-region: no-drag; }
 #outline-list li { padding: 4px 12px 4px calc(14px + var(--depth, 0) * 12px); font-size: 13px; cursor: default; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-user-select: none; }
 #outline-list li.top { font-weight: 600; }

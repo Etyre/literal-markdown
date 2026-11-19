@@ -8,6 +8,7 @@
 </head>
 <body>
   <div id="app">
+    <div id="left">
     <aside id="sidebar">
       <div id="sidebar-head">
         <span id="folder-name" title="">No folder</span>
@@ -19,14 +20,22 @@
         <button id="new-file" title="New Document (⇧⌘N)">+</button>
       </div>
     </aside>
+    <aside id="outline">
+      <div id="outline-head">
+        <span>Outline</span>
+        <button id="outline-collapse" title="Hide Outline (⇧⌘\)">«</button>
+      </div>
+      <ul id="outline-list"></ul>
+    </aside>
+    </div>
     <main id="main">
       <div id="topbar">
-        <button id="sidebar-handle" class="hidden" title="Show Files Sidebar (⌘\)">»</button>
+        <button id="sidebar-handle" class="hidden" title="Show Files Sidebar (⌘\)">Files »</button>
+        <button id="outline-handle" class="hidden" title="Show Outline (⇧⌘\)">Outline »</button>
         <div id="mode-switch" role="radiogroup" aria-label="View" title="Rendered page or raw text (⌘/)">
           <button id="mode-rendered" class="mode active" role="radio" aria-checked="true">Rendered</button>
           <button id="mode-raw" class="mode" role="radio" aria-checked="false">Raw</button>
         </div>
-        <button id="outline-handle" class="hidden" title="Show Outline (⇧⌘\)">«</button>
       </div>
       <div id="editor"></div>
       <div id="statusbar">
@@ -34,13 +43,6 @@
         <span id="status-right"><span id="status-pos"></span></span>
       </div>
     </main>
-    <aside id="outline">
-      <div id="outline-head">
-        <button id="outline-collapse" title="Hide Outline (⇧⌘\)">»</button>
-        <span>Outline</span>
-      </div>
-      <ul id="outline-list"></ul>
-    </aside>
   </div>
   <script src="../out/renderer.js"></script>
 </body>
