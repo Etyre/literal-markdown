@@ -12,7 +12,7 @@ import { defaultKeymap, history, historyKeymap, indentMore, indentLess, undo, re
 import { search, searchKeymap, openSearchPanel, closeSearchPanel, searchPanelOpen, setSearchQuery, SearchQuery } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, ensureSyntaxTree, indentUnit } from '@codemirror/language';
-import { merge3, isConflictMarker, CONFLICT_START } from './merge.js';
+import { merge3, keepDroppedSides, isConflictMarker, CONFLICT_START } from './merge.js';
 
 const api = window.literal;
 const INDENT = '  ';
@@ -631,6 +631,9 @@ async function saveAs() {
 // back to the file: the disk is the only place the other program can see them, and it
 // resolves them the way the person does, by editing those lines (which arrives here as an
 // ordinary change on disk). This is the one time the file is written without a Save.
+// A change on disk that closes a conflict by dropping the editor's side does not get to: both
+// versions stay in the window (keepDroppedSides), unsaved, and the person decides. That one is
+// not written back, or a program that keeps choosing its own side would be answered forever.
 let merging = null;
 async function mergeFromDisk(file) {
   if (merging) { merging = 'again'; return; }
@@ -643,6 +646,7 @@ async function mergeFromDisk(file) {
     const ours = view.state.doc.toString().split('\n');
     const theirs = text.split('\n');
     const { edits, conflicts } = merge3(base, ours, theirs);
+    const kept = keepDroppedSides(ours, edits);
     const changes = edits.map((e) => lineEditToChange(view.state.doc, e));
     current.savedText = text;
     view.dispatch({ changes, annotations: Transaction.addToHistory.of(false), userEvent: 'disk' });
@@ -659,7 +663,8 @@ async function mergeFromDisk(file) {
     }
     setDirty(view.state.doc.toString() !== current.savedText);
     const open = merged.split('\n').filter((l) => l === CONFLICT_START).length;   // counts ones left from earlier merges too
-    if (open) notice(`Changed on disk: ${open} conflict${open > 1 ? 's' : ''} marked in the text${written ? ' and saved to the file' : ''}`, true);
+    if (kept) notice(`A change on disk dropped your text in ${kept} conflict${kept > 1 ? 's' : ''}: both versions kept here, not saved`, true);
+    else if (open) notice(`Changed on disk: ${open} conflict${open > 1 ? 's' : ''} marked in the text${written ? ' and saved to the file' : ''}`, true);
     else notice(dirty ? 'Changed on disk: merged with your edits' : 'Reloaded from disk');
   } finally {
     const again = merging === 'again';

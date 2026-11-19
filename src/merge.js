@@ -103,6 +103,53 @@ export function merge3(base, ours, theirs) {
   return { edits, conflicts };
 }
 
+// Only the person may discard what the person typed. `edits` (from merge3) are about to be
+// applied to `ours`; where one of them removes an open conflict block and the editor's side of
+// that block is not all still there in the replacement, the edit is rewritten to keep both:
+// the editor's side against whatever the disk now has. This is what stops a program that
+// overwrites the file (without reading the conflict, or choosing its own side) from deleting
+// text that undo could not bring back. Returns how many conflicts were kept open this way.
+export function keepDroppedSides(ours, edits) {
+  const blocks = [];   // { start, end } line range of each whole conflict block, and its editor side
+  for (let i = 0, start = -1, mid = -1; i < ours.length; i++) {
+    if (ours[i] === CONFLICT_START) { start = i; mid = -1; }
+    else if (ours[i] === CONFLICT_MID && start >= 0) mid = i;
+    else if (ours[i] === CONFLICT_END && mid >= 0) { blocks.push({ start, end: i + 1, mine: ours.slice(start + 1, mid) }); start = mid = -1; }
+  }
+  // A diff often removes one block as several small edits (lines inside it can match lines
+  // elsewhere), so each block is judged on the whole of what its lines turn into: the edits
+  // touching it are folded into one edit over their combined range.
+  let kept = 0;
+  const done = new Set();
+  for (const first of blocks) {
+    if (done.has(first)) continue;
+    let lo = first.start, hi = first.end, group, touching;
+    for (let grew = true; grew;) {
+      grew = false;
+      touching = edits.filter((e) => e.from < hi && e.to > lo);
+      group = blocks.filter((b) => b.start < hi && b.end > lo);
+      for (const r of [...touching.map((e) => [e.from, e.to]), ...group.map((b) => [b.start, b.end])]) {
+        if (r[0] < lo) { lo = r[0]; grew = true; }
+        if (r[1] > hi) { hi = r[1]; grew = true; }
+      }
+    }
+    group.forEach((b) => done.add(b));
+    if (!touching.length) continue;
+    const out = [];
+    let pos = lo;
+    for (const e of touching) { out.push(...ours.slice(pos, e.from), ...e.lines); pos = e.to; }
+    out.push(...ours.slice(pos, hi));
+    if (out.includes(CONFLICT_START)) continue;   // the markers are still there, or this is a fresh conflict
+    const have = new Set(out.map((l) => l.trim()));
+    const dropped = group.filter((b) => b.mine.some((l) => l.trim() && !have.has(l.trim())));
+    if (!dropped.length) continue;
+    const merged = { from: lo, to: hi, lines: [CONFLICT_START, ...dropped.flatMap((b) => b.mine), CONFLICT_MID, ...out, CONFLICT_END] };
+    edits.splice(edits.indexOf(touching[0]), touching.length, merged);
+    kept += dropped.length;
+  }
+  return kept;
+}
+
 // Apply line edits to an array of lines (used for testing; the editor applies them as changes).
 export function applyLineEdits(lines, edits) {
   const out = lines.slice();
