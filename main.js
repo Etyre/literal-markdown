@@ -7,7 +7,7 @@
 // folders, sidebar, Rendered/Raw). The Find-panel draft is in the renderer's localStorage under
 // the same folder. There is no log file: this is a foreground app, errors show in the window
 // or in View > Toggle Developer Tools. The installed copy is /Applications/Literal.app.
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, screen } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -60,6 +60,11 @@ function createWindow(initial = {}) {
     const ref = focusedWindow();
     bounds = ref ? { ...ref.getBounds() } : { width: 1180, height: 820 };
     if (ref) { bounds.x += 28; bounds.y += 28; }
+  } else if (bounds.x !== undefined) {
+    // Saved on a display that is no longer attached: let macOS place the window instead.
+    const onScreen = screen.getAllDisplays().some(({ workArea: a }) =>
+      bounds.x + bounds.width > a.x + 80 && bounds.x < a.x + a.width - 80 && bounds.y >= a.y - 20 && bounds.y < a.y + a.height - 40);
+    if (!onScreen) bounds = { width: bounds.width, height: bounds.height };
   }
   const screenshot = process.argv.find((a) => a.startsWith('--screenshot='));
   const win = new BrowserWindow({
@@ -106,7 +111,8 @@ function createWindow(initial = {}) {
   });
 
   // Links in the editor open in the browser, never inside the app.
-  win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());   // the window only ever shows the editor
 
   let boundsTimer = null;
   const saveBounds = () => {
@@ -172,7 +178,7 @@ function openPath(file) {
 // File > Open… / Open Folder…: the chosen path opens the way a Finder double-click does,
 // in a window of its own, so the document in front is never replaced. An empty, untouched
 // window is reused; a window that already shows the path is focused.
-const FILE_FILTERS = [{ name: 'Markdown', extensions: ['md', 'markdown', 'txt'] }, { name: 'All Files', extensions: ['*'] }];
+const FILE_FILTERS = [{ name: 'Markdown', extensions: ['md', 'markdown', 'mdown', 'txt'] }, { name: 'All Files', extensions: ['*'] }];
 async function openDialog(folder) {
   const win = focusedWindow();
   const opts = folder ? { properties: ['openDirectory'] } : { properties: ['openFile'], filters: FILE_FILTERS };
@@ -274,6 +280,8 @@ function watchFile(win, rec, file) {
       clearTimeout(timer);
       timer = setTimeout(() => { if (!win.isDestroyed()) win.webContents.send('file-changed', file); }, 150);
     });
+    // The folder was deleted or unmounted. Unhandled, this is an uncaught exception dialog.
+    rec.watcher.on('error', () => stopWatching(rec));
   } catch {}
 }
 
@@ -309,6 +317,10 @@ function probeFile(file) {
     const n = fs.readSync(fd, buf, 0, buf.length, 0);
     fs.closeSync(fd);
     for (let i = 0; i < n; i++) if (buf[i] === 0) return 'binary';
+    // Not UTF-8 (Latin-1, say): reading it would turn the odd bytes into U+FFFD and the next
+    // save would write those back, so the editor refuses it.
+    const whole = fs.readFileSync(file);
+    if (!Buffer.from(whole.toString('utf8'), 'utf8').equals(whole)) return 'encoding';
     return 'text';
   } catch { return 'missing'; }
 }
@@ -318,7 +330,12 @@ ipcMain.handle('write-file', (_e, file, text) => { fs.writeFileSync(file, text, 
 ipcMain.handle('list-folder', (_e, folder) => listDir(folder));
 ipcMain.handle('probe-file', (_e, file) => probeFile(file));
 ipcMain.handle('open-path', (_e, file) => shell.openPath(file));
-ipcMain.handle('open-new-window', (_e, file) => { newWindow({ file }); });
+ipcMain.handle('open-new-window', (e, file) => {
+  // Another window that already has the file comes forward instead of a second editor on it.
+  const self = winOf(e.sender);
+  for (const [w, r] of windows) if (w !== self && r.state.file === file) { w.focus(); return; }
+  newWindow({ file });
+});
 ipcMain.handle('get-state', (e) => { const rec = recOf(e.sender); return { ...(rec ? rec.state : {}), raw: globalRaw, spell: globalSpell, lineNumbers: globalLineNumbers }; });
 ipcMain.handle('set-state', (e, patch) => {
   const { raw, ...rest } = patch;
@@ -377,13 +394,16 @@ ipcMain.handle('sidebar-menu', (e, file, isDir) => new Promise((resolve) => {
   // The click handler runs after the menu closes, so a dismissal is only reported after a moment.
   Menu.buildFromTemplate(template).popup({ window: winOf(e.sender), callback: () => setTimeout(() => resolve(null), 100) });
 }));
-ipcMain.handle('open-external', (_e, url) => shell.openExternal(url));
+// Only web and mail links leave the app: a document must not be able to launch a program by
+// carrying a file: or custom-scheme link.
+function openExternal(url) { if (/^(https?|mailto):/i.test(String(url))) shell.openExternal(url); }
+ipcMain.handle('open-external', (_e, url) => openExternal(url));
 ipcMain.handle('dialog-open-folder', async (e) => {
   const r = await dialog.showOpenDialog(winOf(e.sender), { properties: ['openDirectory'] });
   return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.handle('dialog-save-as', async (e, defaultPath) => {
-  const r = await dialog.showSaveDialog(winOf(e.sender), { defaultPath, filters: [{ name: 'Markdown', extensions: ['md'] }] });
+  const r = await dialog.showSaveDialog(winOf(e.sender), { defaultPath, filters: FILE_FILTERS });   // All Files too, or a .py or .txt would be given .md
   return r.canceled ? null : r.filePath;
 });
 ipcMain.handle('confirm-discard', (e) => {

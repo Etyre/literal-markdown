@@ -32,7 +32,10 @@ The Find panel (⌘F) is the only text input besides the document itself. Its se
 | `src/renderer.js` | The editor: CodeMirror setup, Rendered-mode decorations, list/indent/Enter behaviour, sidebar tree, save/open, Rendered/Raw switch, outline sidebar, Find-panel draft. |
 | `src/index.html` | Window layout: sidebar, top bar with mode switch, editor, status bar (Saved badge, file path, Ln/Col). The status bar is drawn directly under the top bar by two `order` rules in `styles.css`; delete them to put it back at the bottom. Loads `out/renderer.js`. |
 | `src/styles.css` | Colours (light and dark), sidebar, top bar, status bar, indent guides, whitespace highlight. Editor fonts live in `renderer.js` (see Gotchas). |
-| `package.json` | Scripts (`build`, `start`, `package`, `install-app`), electron-builder config (app id, product name, Markdown file associations), dependencies. |
+| `test/harness.js` | End-to-end test driver: runs the real app hidden, with its own data folder, and gives the checks helpers to type, use the menu, open files and read the result. |
+| `test/scenarios.js` | The end-to-end checks, one block per bug that has been fixed. Add to it with every fix. |
+| `test/merge-fuzz.mjs` | 40,000 random three-way merges and conflict rewrites against `src/merge.js`. |
+| `package.json` | Scripts (`build`, `start`, `test`, `package`, `install-app`), electron-builder config (app id, product name, Markdown file associations), dependencies. |
 | `package-lock.json` | Locked dependency versions. |
 | `build/icon.svg` | The app icon's source: a pilcrow (the "show invisibles" mark) followed by the pink trailing-whitespace block, on Apple's 824-in-1024 icon grid. |
 | `build/make-icon.js` | Renders `icon.svg` with Electron into `icon.icns` (all sizes) and `icon.png` (`npm run icon`). |
@@ -58,6 +61,7 @@ The folder is named `literal-markdown` (the `name` in `package.json`), not `Lite
 npm install                     # once, or after dependencies change
 npm start                       # build and launch from source
 npm start -- path/to/file.md    # open a file on launch
+npm test                        # build, fuzz the merge code, then drive the real app through test/scenarios.js
 npm run build                   # just rebuild out/renderer.js (safe while Literal.app is running)
 npm run install-app             # build, package and install to /Applications (quit Literal first)
 npm run icon                    # after editing build/icon.svg: regenerate icon.icns and icon.png
@@ -67,7 +71,9 @@ npm run icon                    # after editing build/icon.svg: regenerate icon.
 attributes and ad-hoc signs it. The build declares `.md`, `.markdown` and `.mdown` as document types, so Literal
 appears in Finder's Open With menu.
 
-Test without touching your files: the main process has a screenshot aid that opens a file, renders it, saves a
+`npm test` is the proof that it works. It runs the real main process and editor in a hidden window with a temporary data folder and temporary files, so it never touches `state.json` or your documents and is safe to run while Literal.app is open. It prints one line per check and exits non-zero if any fail. (Electron logs an `EACCES` error in the middle: that is the check that a failed save is reported.) Not covered: dropping a file on the window (a simulated drag hangs a hidden window), the menu's keyboard shortcuts, and anything about the packaged app.
+
+To look at a rendering: the main process has a screenshot aid that opens a file, renders it, saves a
 PNG and quits, which proves the whole build, open and render path end to end.
 
 ```
@@ -100,7 +106,7 @@ To see what the app is holding in state: `cat ~/Library/Application\ Support/lit
 | Rendered / Raw | top bar, or ⌘/ |
 | Line numbers | View > Line Numbers, or ⇧⌘L (off by default; applies to every window and is remembered) |
 | Check spelling | View > Check Spelling (on by default); right-click a marked word for suggestions or Add to Dictionary |
-| Open a link | ⌘-click |
+| Open a link | ⌘-click. Web and mail links open in the browser; a relative path to another file opens it in this window; other schemes (`file:`, app links) are ignored |
 
 File > Open… and Open Folder… never replace what is in front of you: the file or folder opens in a new window, or in the empty window you are looking at, or focuses the window that already shows it, exactly as opening from Finder does. The Open… button at the top of the sidebar is the one way to change which folder the current window shows. Opening a folder shows every file in it as a tree in the sidebar; click a folder to expand or collapse it. Markdown files open in whichever of Rendered or Raw you chose last, other text files always open Raw, and binary files are handed to the app macOS would normally open them with. The sidebar always shows the folder of the open file. Opening a file from Finder focuses the window that already shows it, or opens a new window; opening a folder from Finder (or `open -a Literal somefolder`) shows it in the sidebar of a new window. The **+** at the bottom of the sidebar (File > New Document, ⇧⌘N) creates an empty `Untitled.md` (then `Untitled 2.md`, and so on) next to the open file, or at the top of the sidebar's folder when the open file is elsewhere or there is none. The file exists on disk at once, opens in the current window (after the usual Save / Don't Save question if there are unsaved edits), and its name is selected in the sidebar ready to be typed over; Enter or Escape puts the cursor in the empty document. In a window with no folder it asks where to put the file instead. Right-click any file or folder in the sidebar for Rename…, Open in New Window and Reveal in Finder. Rename turns the name into a text field in place, as in Finder: the name is selected without its extension, Enter or clicking away commits, Escape cancels, and a clash with an existing name is reported in the status bar. A renamed file or folder is followed by every window that has it, or something inside it, open, so unsaved edits are kept and the next save goes to the new name. The `«` button in the sidebar hides it and the **Files »** button in the top bar brings it back (or ⌘\). Every window's file, folder, expanded folders, sidebar state, size and position are reopened on launch.
 
@@ -108,7 +114,7 @@ Under the file tree, in the same left-hand column, is the outline: the headings 
 
 Spelling is checked by macOS's own spellchecker (it follows the languages in System Settings), in both Rendered and Raw: a misspelled word gets the usual underline, right-click it for suggestions or **Add to Dictionary**, and View > Check Spelling turns it off for every window. Words added to the dictionary are kept by Chromium in the app's data folder.
 
-In Rendered mode, clicking a checkbox toggles its `[ ]` / `[x]`, Backspace at the start of a heading or quote removes its hidden marker, and image paths are resolved relative to the file. An empty heading or quote line keeps its `#` or `>` visible so no line can be secretly structural.
+In Rendered mode, clicking a checkbox toggles its `[ ]` / `[x]`, Backspace at the start of a heading or quote removes its hidden marker, ⌘B or ⌘I with the cursor anywhere inside bold or italic text removes it, Tab and ⇧⌘8 on a selection leave its blank lines alone, and image paths are resolved relative to the file. An empty heading or quote line keeps its `#` or `>` visible so no line can be secretly structural.
 
 Enter at the end of a bullet continues the list; Enter on an empty bullet ends it. Enter elsewhere inserts a plain newline with no automatic indentation, so the editor itself never creates whitespace-only lines.
 
@@ -134,6 +140,10 @@ Only you can discard what you typed. If a change on disk closes a conflict and y
 
 Writing a new conflict is the only time Literal writes the file without you saving. A merge with no conflict writes nothing, so your other unsaved edits stay unsaved until you save or until a conflict forces the write. It still helps to tell an agent (in its instructions file) that a block starting `<<<<<<< typed in the Literal editor` is a pending conflict with the person's own typing, to be resolved by keeping that text, not by overwriting it.
 
+Saving first folds in anything written to the file since the window last looked (the watcher reports a change about 150 ms after it happens), so a save never replaces an agent's write it has not seen. The sidebar's file list is re-read whenever the window comes to the front, which is when files an agent created or deleted show up.
+
+Line endings: a file that uses CRLF throughout is edited as usual and saved back with CRLF. A file with mixed endings is saved with LF. A file that is not valid UTF-8 is not opened at all (the status bar says so), because reading it as text and saving would damage it.
+
 ## Settings that matter
 
 - **Default Markdown app.** Literal was made the default app for `.md` files on 2026-11-07. Launch Services remembers this per user, independent of rebuilds. To change the default later, right-click a `.md` file in Finder → Get Info → Open with → Change All.
@@ -141,6 +151,15 @@ Writing a new conflict is the only time Literal writes the file without you savi
 
 ## Gotchas learned
 
+- **One exception inside the Rendered-mode plugin switches Rendered mode off until the file is reloaded.** CodeMirror catches the throw, logs "CodeMirror plugin crashed" and drops the plugin. Two things throw: an empty mark decoration (`[](url)`, or `![](pic.png)` with the cursor next to it) and a replace decoration that crosses a line break (an image whose alt text is on two lines). `mark()` and `replace()` in `buildDecorations` now refuse both; keep new decorations going through them.
+- **Decorations must be rebuilt when the syntax tree changes, not only on edits and scrolling.** A long file is parsed in the background after it opens; without the tree comparison in the plugin's `update`, text scrolled to early stays unstyled until the next keystroke.
+- **Menu accelerators reach the document even while the cursor is in the Find or rename field.** ⌘Z, ⌘B, ⌘I and ⇧⌘8 belong to the menu, so the menu handler checks `inField()` first; without that, ⌘Z in the Find field undid edits in the document behind it.
+- **`File.path` no longer exists in Electron** (removed in 32). A dropped file's path comes from `webUtils.getPathForFile` in the preload. The old code failed silently: dropping a file did nothing.
+- **An `fs.watch` watcher with no `error` listener takes the app down** with an uncaught-exception dialog when the watched folder is deleted or unmounted.
+- **CodeMirror turns every line ending into `\n`.** Compare and merge only text that has been through `readDoc`, and write through `toDisk`; comparing raw CRLF file text with the editor's text made a CRLF file permanently "unsaved" and turned every merge into one whole-file conflict.
+- **Merge edits that touch must be joined before the editor applies them** (`joinTouching`). Two changes on disk separated by lines the person deleted arrive as adjacent edits, and applied separately a deletion at the end of the document removed the wrong line break. Found by the fuzzer, which only found it once its random generator was replaced: a plain LCG's low bits repeat so quickly that no generated case ever conflicted.
+- **A test harness can run beside the installed app** by calling `app.setPath('userData', …)` before `require('../main.js')`, pushing `--screenshot=` onto `process.argv` (main.js then keeps the window hidden) and replacing `app.quit` and the `dialog` functions. A real modal dialog, or a drag simulated through the debugger, hangs the run with nothing on screen.
+- **Save As must tell the main process the new path** (`setState({ file })`), or the next launch reopens the old file and File > Open cannot find the window that has the new one.
 - **A program that overwrites the file can undo edits of yours that were already on disk.** The reopened-conflict protection covers only the lines inside a conflict. When a conflict is written to the file, your other unsaved edits go with it; an agent that then writes back a stale copy of the whole file reverts those like any other saved text, and Literal follows the disk. Agents that refuse to write a file changed since they read it (Claude Code does) don't do this.
 - **The development build and the installed app share state.** Electron names the user-data folder after `package.json`'s `name` (`literal-markdown`), not the product name, so `npm start` and `/Applications/Literal.app` both read and write the same `state.json`. Running `npm start` or the `--screenshot` test while Literal.app is open makes the second instance restore all of the first one's windows and then overwrite the state file when it quits. Quit Literal first.
 - **Rebuilding does not update the running app.** `npm run build` only writes `out/renderer.js`; the installed app runs from its own `app.asar`. Changes to any file, including `package.json`'s `fileAssociations`, reach `/Applications/Literal.app` only after `npm run install-app`, which deletes and replaces the bundle, so do not run it while Literal is open. Whether the installed copy has the document types can be checked with `grep -c CFBundleDocumentTypes /Applications/Literal.app/Contents/Info.plist`.

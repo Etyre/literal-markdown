@@ -8,11 +8,11 @@ import {
   EditorView, keymap, Decoration, ViewPlugin, WidgetType,
   drawSelection, dropCursor, highlightActiveLine, highlightTrailingWhitespace, lineNumbers,
 } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, indentMore, indentLess, undo, redo } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap, indentLess, undo, redo } from '@codemirror/commands';
 import { search, searchKeymap, openSearchPanel, closeSearchPanel, searchPanelOpen, setSearchQuery, SearchQuery } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, ensureSyntaxTree, indentUnit } from '@codemirror/language';
-import { merge3, keepDroppedSides, isConflictMarker, CONFLICT_START } from './merge.js';
+import { merge3, keepDroppedSides, joinTouching, isConflictMarker, CONFLICT_START } from './merge.js';
 
 const api = window.literal;
 const INDENT = '  ';
@@ -122,18 +122,24 @@ function resolveImage(src) {
   if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return src;
   const base = current.file ? current.file.slice(0, current.file.lastIndexOf('/')) : current.folder;
   if (!base) return src;
+  try { src = decodeURI(src); } catch {}   // Markdown paths are often written with %20
   const path = src.startsWith('/') ? src : `${base}/${src.replace(/^\.\//, '')}`;
-  return 'file://' + encodeURI(path);
+  // Segment by segment: encodeURI leaves # and ? alone, which cut the path short.
+  return 'file://' + path.split('/').map(encodeURIComponent).join('/');
 }
 
 const hide = Decoration.replace({});
-const mark = (cls) => Decoration.mark({ class: cls });
+// A mark over nothing is skipped: CodeMirror throws on an empty mark decoration, and one throw
+// switches the whole Rendered plugin off (`[](url)` and `![](pic.png)` have empty text).
+const markDeco = (cls) => Decoration.mark({ class: cls });
+const mark = (cls) => ({ range: (from, to) => (to > from ? markDeco(cls).range(from, to) : null) });
 const lineCls = (cls) => Decoration.line({ class: cls });
 
 function buildDecorations(view) {
   const { state } = view;
   const doc = state.doc;
   const decos = [];   // all decorations
+  decos.push = (...items) => Array.prototype.push.apply(decos, items.filter(Boolean));   // skipped marks arrive as null
   const atomic = [];  // replaced ranges the cursor should skip over
   const sel = state.selection.ranges;
   // Strictly inside a span: a cursor right before or after it does not count.
@@ -144,7 +150,13 @@ function buildDecorations(view) {
   const linesOf = (from, to, cls) => {
     for (let p = from; p <= to;) { const l = doc.lineAt(p); decos.push(lineCls(cls).range(l.from)); p = l.to + 1; }
   };
-  const replace = (from, to, deco) => { if (to > from) { decos.push(deco.range(from, to)); atomic.push(deco.range(from, to)); } };
+  // A plugin may not replace a line break (CodeMirror throws), so markup that runs over one,
+  // such as an image whose alt text is on two lines, is left as dimmed source text.
+  const replace = (from, to, deco) => {
+    if (to <= from) return;
+    if (doc.lineAt(from).to < to) { decos.push(mark('lm-mark').range(from, to)); return; }
+    decos.push(deco.range(from, to)); atomic.push(deco.range(from, to));
+  };
   const hideMark = (from, to, shown) => { if (shown) decos.push(mark('lm-mark').range(from, to)); else replace(from, to, hide); };
   const hideWithSpace = (from, to, shown) => {
     const end = doc.sliceString(to, to + 1) === ' ' ? to + 1 : to;
@@ -298,7 +310,11 @@ function buildDecorations(view) {
 
 const rendered = ViewPlugin.fromClass(class {
   constructor(view) { Object.assign(this, buildDecorations(view)); }
-  update(u) { if (u.docChanged || u.viewportChanged || u.selectionSet) Object.assign(this, buildDecorations(u.view)); }
+  // The tree comparison catches the parser finishing more of a long document in the background:
+  // nothing else changes then, and the newly parsed part would stay unstyled until the next keystroke.
+  update(u) {
+    if (u.docChanged || u.viewportChanged || u.selectionSet || syntaxTree(u.startState) !== syntaxTree(u.state)) Object.assign(this, buildDecorations(u.view));
+  }
 }, {
   decorations: (v) => v.decorations,
   provide: (plugin) => EditorView.atomicRanges.of((view) => view.plugin(plugin)?.atomic || Decoration.none),
@@ -335,6 +351,20 @@ const selectHiddenPrefix = EditorState.transactionFilter.of((tr) => {
 // =====================================================================
 const LIST_RE = /^([ \t]*)([-*+]|\d+[.)])([ \t]+)(\[[ xX]\][ \t]+)?(.*)$/;
 
+// Whether a line that looks like a list item is one. `- x` inside a code block is code, and
+// `- - -` or `* * *` is a rule; neither should grow a new bullet on Enter. With no syntax tree
+// to ask (a huge file still being parsed) the look of the line decides.
+function isListLine(state, line) {
+  const parsed = ensureSyntaxTree(state, line.to, 50);
+  if (!parsed) return true;
+  let item = false;
+  for (let nd = parsed.resolveInner(line.from + /^[ \t]*/.exec(line.text)[0].length, 1); nd; nd = nd.parent) {
+    if (/^(FencedCode|CodeBlock|HTMLBlock|CommentBlock|HorizontalRule)$/.test(nd.name)) return false;
+    if (nd.name === 'ListItem') item = true;
+  }
+  return item;
+}
+
 // Enter: continue a list item, exit an empty one, otherwise a bare newline.
 // Never auto-indents, so the editor never creates whitespace-only lines.
 function insertNewline(view) {
@@ -342,7 +372,7 @@ function insertNewline(view) {
   const tr = state.changeByRange((range) => {
     const line = state.doc.lineAt(range.head);
     const m = LIST_RE.exec(line.text);
-    if (m && range.empty) {
+    if (m && range.empty && isListLine(state, line)) {
       const [, indent, marker, space, task, rest] = m;
       const contentStart = line.from + indent.length + marker.length + space.length + (task || '').length;
       if (range.head >= contentStart) {
@@ -365,14 +395,29 @@ function insertNewline(view) {
 function toggleWrap(view, wrap) {
   const { state } = view;
   const n = wrap.length;
+  const type = n === 2 ? 'StrongEmphasis' : 'Emphasis';
   const tr = state.changeByRange((range) => {
     let { from, to } = range;
+    // Already inside bold (or italic) text, anywhere in it: take that pair of markers off.
+    const parsed = ensureSyntaxTree(state, to, 100) || syntaxTree(state);
+    for (const side of [1, -1]) {
+      for (let nd = parsed.resolveInner(from, side); nd; nd = nd.parent) {
+        if (nd.name !== type || nd.from > from || nd.to < to) continue;
+        const marks = nd.getChildren('EmphasisMark');
+        if (marks.length < 2) continue;
+        const first = marks[0], last = marks[marks.length - 1];
+        const cs = state.changes([{ from: first.from, to: first.to }, { from: last.from, to: last.to }]);
+        return { changes: cs, range: range.map(cs) };
+      }
+    }
     if (range.empty) {
-      // select the word under the cursor
+      // select the word under the cursor, without any markers stuck to its ends
       const line = state.doc.lineAt(from);
       let a = from, b = from;
       while (a > line.from && /\S/.test(line.text[a - line.from - 1])) a--;
       while (b < line.to && /\S/.test(line.text[b - line.from])) b++;
+      while (a < from && /[*_~`]/.test(line.text[a - line.from])) a++;
+      while (b > to && /[*_~`]/.test(line.text[b - line.from - 1])) b--;
       from = a; to = b;
     }
     const text = state.doc.sliceString(from, to);
@@ -396,14 +441,38 @@ function toggleWrap(view, wrap) {
   return true;
 }
 
+// The lines a command applies to. A selection that ends at the very start of a line (the usual
+// result of selecting whole lines) does not include that line.
+function selectedLines(state) {
+  const lines = [];
+  for (const r of state.selection.ranges) {
+    for (let p = r.from; p <= r.to;) {
+      const l = state.doc.lineAt(p);
+      if (r.empty || p === r.from || l.from < r.to) lines.push(l);
+      p = l.to + 1;
+    }
+  }
+  return lines;
+}
+
+// Tab. CodeMirror's own indentMore also indents blank lines inside the selection, which is how
+// whitespace-only lines get made; this leaves them alone unless the blank line is all there is.
+function indentLines(view) {
+  const { state } = view;
+  const lines = new Map();
+  for (const l of selectedLines(state)) lines.set(l.from, l);
+  const changes = state.changes([...lines.values()].filter((l) => lines.size === 1 || l.text.trim() !== '').map((l) => ({ from: l.from, insert: INDENT })));
+  view.dispatch({ changes, selection: state.selection.map(changes, 1), userEvent: 'input.indent' });
+  return true;
+}
+
 function toggleBullet(view) {
   const { state } = view;
   const lines = new Map();
-  for (const r of state.selection.ranges) {
-    for (let p = r.from; p <= r.to;) { const l = state.doc.lineAt(p); lines.set(l.from, l); p = l.to + 1; }
-  }
+  for (const l of selectedLines(state)) lines.set(l.from, l);
   const changes = [];
   for (const l of lines.values()) {
+    if (lines.size > 1 && l.text.trim() === '') continue;   // no bullets on the blank lines between paragraphs
     const m = /^([ \t]*)([-*+][ \t]+)/.exec(l.text);
     if (m) changes.push({ from: l.from + m[1].length, to: l.from + m[0].length, insert: '' });
     else { const ws = /^[ \t]*/.exec(l.text)[0]; changes.push({ from: l.from + ws.length, insert: '- ' }); }
@@ -443,7 +512,7 @@ const theme = EditorView.theme({
   '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'color-mix(in srgb, var(--accent) 50%, transparent)' },
   '&.raw-mode .cm-scroller': { fontFamily: 'var(--mono-font)', fontSize: '0.9em' },
 });
-let current = { file: null, folder: null, savedText: '' };
+let current = { file: null, folder: null, savedText: '', eol: '\n' };
 let preferRaw = false;   // the last Rendered / Raw choice made on a Markdown file
 let dirty = false;
 
@@ -500,7 +569,7 @@ function makeState(text) {
         { key: 'Mod-/', run: () => { toggleRaw(); return true; } },
         { key: 'Ctrl-b', run: (v) => { toggleWrap(v, '**'); return true; } },
         { key: 'Ctrl-i', run: (v) => { toggleWrap(v, '_'); return true; } },
-        { key: 'Tab', run: indentMore },
+        { key: 'Tab', run: indentLines },
         { key: 'Shift-Tab', run: indentLess },
         // Before searchKeymap, whose Mod-f only ever opens. The scope makes it work from the panel's own fields.
         { key: 'Mod-f', run: toggleFind, scope: 'editor search-panel' },
@@ -519,13 +588,31 @@ function makeState(text) {
           const a = e.target.closest && e.target.closest('.lm-link');
           if (a && (e.metaKey || e.ctrlKey)) {
             const url = linkUrlAt(view.posAtDOM(a));
-            if (url) { api.openExternal(url); return true; }
+            if (url) { followLink(url); return true; }
           }
           return false;
         },
       }),
     ],
   }));
+}
+
+// ⌘-click on a link. Web and mail links go to the browser; a link with no scheme is a path
+// relative to this file and opens here like a click in the sidebar. Anything else is ignored:
+// handing an arbitrary scheme from a document to the OS can launch programs.
+function followLink(url) {
+  url = url.trim().replace(/^<|>$/g, '');
+  if (/^(https?|mailto):/i.test(url)) { api.openExternal(url); return; }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(url) || !current.file) return;
+  let rel = url.replace(/#.*$/, '');
+  if (!rel) return;
+  try { rel = decodeURI(rel); } catch {}
+  const parts = rel.startsWith('/') ? [''] : current.file.split('/').slice(0, -1);   // [''] is the root
+  for (const seg of rel.split('/')) {
+    if (seg === '..') { if (parts.length > 1) parts.pop(); }
+    else if (seg && seg !== '.') parts.push(seg);
+  }
+  openFile(parts.join('/'));
 }
 
 function linkUrlAt(pos) {
@@ -566,9 +653,23 @@ function updateStatus() {
   $('status-pos').textContent = `Ln ${line.number}, Col ${head - line.from + 1}`;
 }
 
+// ---------- line endings ----------
+// The editor works in \n. A file that uses \r\n throughout is converted on the way in and back
+// on the way out, so it round-trips byte for byte. A file with mixed endings cannot: it is read
+// as \n and saved as \n. Everything compared with `current.savedText` is in the editor's form.
+async function readDoc(file) {
+  const raw = await api.readFile(file);
+  const crlf = raw.includes('\r\n') && !/(^|[^\r])\n/.test(raw) && !/\r(?!\n)/.test(raw);
+  return { text: raw.replace(/\r\n?/g, '\n'), eol: crlf ? '\r\n' : '\n' };
+}
+const toDisk = (text) => (current.eol === '\r\n' ? text.replace(/\n/g, '\r\n') : text);
+// What an IPC failure says, without Electron's "Error invoking remote method" preamble.
+const errText = (err) => String(err && err.message || err).replace(/^Error invoking remote method '[^']*': (Error: )?/, '');
+
 async function loadFile(file) {
-  const text = await api.readFile(file);
+  const { text, eol } = await readDoc(file);
   current.file = file;
+  current.eol = eol;
   current.savedText = text;
   notice('');
   view.setState(makeState(text));
@@ -584,12 +685,15 @@ async function loadFile(file) {
   await revealInTree(file);
 }
 
+const notOpened = (file, kind) => notice(`Not opened: ${file.split('/').pop()} ${{ encoding: 'is not UTF-8 text', binary: 'is not a text file', large: 'is too large', missing: 'is no longer there' }[kind] || 'cannot be read'}`, true);
+
 // `newWindow` opens the file in a window of its own instead of replacing this one.
 async function openFile(file, newWindow = false) {
   if (file === current.file && !newWindow) return;
   const kind = await api.probeFile(file);
   if (kind === 'dir') { await loadFolder(file); return; }   // a folder dropped or opened from Finder
   if (kind === 'missing') { await refreshFolder(); return; }
+  if (kind === 'encoding') { notOpened(file, kind); return; }
   if (kind !== 'text') { api.openPath(file); return; }   // binary or huge: hand it to the OS
   if (newWindow) { api.openInNewWindow(file); return; }
   if (dirty && !(await api.confirmDiscard())) return;
@@ -598,27 +702,43 @@ async function openFile(file, newWindow = false) {
 
 async function save() {
   if (!current.file) return saveAs();
-  const text = view.state.doc.toString();
-  await api.writeFile(current.file, text);
-  current.savedText = text;
-  setDirty(false);
-  api.notifySaved();
-  notice('');
-  return true;
+  const file = current.file;
+  try {
+    // Another program may have written the file a moment ago (the watcher reports after 150 ms).
+    // Fold that in first, or this write would silently replace it.
+    const merged = await mergeFromDisk(file);
+    if (file !== current.file) return false;
+    const text = view.state.doc.toString();
+    await api.writeFile(file, toDisk(text));
+    current.savedText = text;
+    setDirty(view.state.doc.toString() !== text);   // anything typed while the write was in flight is still unsaved
+    api.notifySaved();
+    if (!merged) notice('');   // a merge has just said something worth reading
+    return true;
+  } catch (err) {
+    // Reported as not saved, so a window that was closing stays open with the text in it.
+    notice(`Could not save: ${errText(err)}`, true);
+    return false;
+  }
 }
 async function saveAs() {
   const def = current.file || (current.folder ? `${current.folder}/Untitled.md` : 'Untitled.md');
   const file = await api.saveAsDialog(def);
   if (!file) return false;
-  current.file = file;
   const text = view.state.doc.toString();
-  await api.writeFile(file, text);
+  try { await api.writeFile(file, toDisk(text)); }
+  catch (err) { notice(`Could not save: ${errText(err)}`, true); return false; }
+  current.file = file;
   current.savedText = text;
-  dirty = true; setDirty(false);
-  api.watchFile(file); api.notifySaved();
+  dirty = view.state.doc.toString() !== text;
+  api.setDirty(dirty, file);   // sent even when unchanged: it also moves the window's proxy icon to the new file
+  api.watchFile(file);
+  api.setState({ file });   // or the next launch reopens the old file, and Open would not find this window
+  api.notifySaved();
+  notice('');
   updateTitle(); updateOutline();   // the new name may or may not be Markdown
-  if (!current.folder || !file.startsWith(current.folder)) await loadFolder(file.slice(0, file.lastIndexOf('/'))); else await refreshFolder();
-  markActive();
+  if (!current.folder || !file.startsWith(current.folder + '/')) await loadFolder(file.slice(0, file.lastIndexOf('/'))); else await refreshFolder();
+  await revealInTree(file);
   return true;
 }
 
@@ -634,43 +754,46 @@ async function saveAs() {
 // A change on disk that closes a conflict by dropping the editor's side does not get to: both
 // versions stay in the window (keepDroppedSides), unsaved, and the person decides. That one is
 // not written back, or a program that keeps choosing its own side would be answered forever.
-let merging = null;
-async function mergeFromDisk(file) {
-  if (merging) { merging = 'again'; return; }
-  merging = 'busy';
-  try {
-    let text;
-    try { text = await api.readFile(file); } catch { return; }
-    if (file !== current.file || text === current.savedText) return;
-    const base = current.savedText.split('\n');
-    const ours = view.state.doc.toString().split('\n');
-    const theirs = text.split('\n');
-    const { edits, conflicts } = merge3(base, ours, theirs);
-    const kept = keepDroppedSides(ours, edits);
-    const changes = edits.map((e) => lineEditToChange(view.state.doc, e));
-    current.savedText = text;
-    view.dispatch({ changes, annotations: Transaction.addToHistory.of(false), userEvent: 'disk' });
-    const merged = view.state.doc.toString();
-    let written = false;
-    if (conflicts) {
-      // Not if the file moved on while we merged: the next round merges that first.
-      let now = null;
-      try { now = await api.readFile(file); } catch {}
-      if (now === text && file === current.file) {
-        try { await api.writeFile(file, merged); current.savedText = merged; written = true; }
-        catch (err) { console.error('could not write conflicts to disk', err); }
-      } else merging = 'again';
-    }
-    setDirty(view.state.doc.toString() !== current.savedText);
-    const open = merged.split('\n').filter((l) => l === CONFLICT_START).length;   // counts ones left from earlier merges too
-    if (kept) notice(`A change on disk dropped your text in ${kept} conflict${kept > 1 ? 's' : ''}: both versions kept here, not saved`, true);
-    else if (open) notice(`Changed on disk: ${open} conflict${open > 1 ? 's' : ''} marked in the text${written ? ' and saved to the file' : ''}`, true);
-    else notice(dirty ? 'Changed on disk: merged with your edits' : 'Reloaded from disk');
-  } finally {
-    const again = merging === 'again';
-    merging = null;
-    if (again) mergeFromDisk(file);
+// Merges run one at a time, in order; the promise resolves to true if that merge changed the
+// document. Save waits on it, so a change the watcher has not reported yet is never overwritten.
+let mergeChain = Promise.resolve();
+function mergeFromDisk(file) {
+  mergeChain = mergeChain.then(() => mergeOnce(file)).catch((err) => { console.error('merge from disk failed', err); return false; });
+  return mergeChain;
+}
+async function mergeOnce(file, round = 0) {
+  let disk;
+  try { disk = await readDoc(file); } catch { return false; }
+  if (file !== current.file) return false;
+  current.eol = disk.eol;
+  const text = disk.text;
+  if (text === current.savedText) return false;
+  const base = current.savedText.split('\n');
+  const ours = view.state.doc.toString().split('\n');
+  const theirs = text.split('\n');
+  const { edits, conflicts } = merge3(base, ours, theirs);
+  const kept = keepDroppedSides(ours, edits);
+  const changes = joinTouching(edits).map((e) => lineEditToChange(view.state.doc, e));
+  current.savedText = text;
+  view.dispatch({ changes, annotations: Transaction.addToHistory.of(false), userEvent: 'disk' });
+  const merged = view.state.doc.toString();
+  let written = false;
+  if (conflicts) {
+    // Not if the file moved on while we merged: merge that first.
+    let now = null;
+    try { now = (await readDoc(file)).text; } catch {}
+    if (file !== current.file) return true;
+    if (now === text) {
+      try { await api.writeFile(file, toDisk(merged)); current.savedText = merged; written = true; }
+      catch (err) { console.error('could not write conflicts to disk', err); }
+    } else if (now !== null && round < 5) { await mergeOnce(file, round + 1); return true; }
   }
+  setDirty(view.state.doc.toString() !== current.savedText);
+  const open = merged.split('\n').filter((l) => l === CONFLICT_START).length;   // counts ones left from earlier merges too
+  if (kept) notice(`A change on disk dropped your text in ${kept} conflict${kept > 1 ? 's' : ''}: both versions kept here, not saved`, true);
+  else if (open) notice(`Changed on disk: ${open} conflict${open > 1 ? 's' : ''} marked in the text${written ? ' and saved to the file' : ''}`, true);
+  else notice(dirty ? 'Changed on disk: merged with your edits' : 'Reloaded from disk');
+  return true;
 }
 // A line-range edit (0-based, half-open) as a CodeMirror change on `doc`.
 function lineEditToChange(doc, e) {
@@ -701,7 +824,7 @@ function notice(text, sticky = false) {
 // The sidebar shows every file under the open folder as a tree. Each folder's contents
 // are fetched when it is first expanded and cached until the next refresh.
 const tree = { cache: new Map(), expanded: new Set() };
-const isMarkdown = (f) => /\.(md|markdown)$/i.test(f);
+const isMarkdown = (f) => /\.(md|markdown|mdown)$/i.test(f);   // the extensions the app registers for
 
 async function loadDir(dir) {
   const r = await api.listFolder(dir);
@@ -715,6 +838,7 @@ async function toggleDir(dir) {
   api.setState({ expanded: [...tree.expanded] });
 }
 function renderTree() {
+  if (renaming) return;   // redrawing would throw away the name being typed; finishing the rename redraws
   const ul = $('file-list');
   ul.innerHTML = '';
   if (current.folder) renderDir(current.folder, ul, 0);
@@ -870,7 +994,7 @@ async function onPathRenamed(from, to) {
     api.watchFile(file);
     api.setDirty(dirty, file);   // keeps the window's proxy icon on the file
     api.setState({ file });
-    updateTitle();
+    updateTitle(); updateOutline();   // a new extension can make it Markdown, or stop it being
   }
   if (!current.folder) return;
   tree.expanded = new Set([...tree.expanded].map((d) => remap(d, from, to)));
@@ -919,7 +1043,8 @@ function updateOutline() {
     tree.iterate({ enter(n) {
       const m = /^(?:ATX|Setext)Heading(\d)$/.exec(n.name);
       if (!m) return;
-      const text = state.doc.lineAt(n.from).text.replace(/^\s*#{1,6}\s*/, '').replace(/\s+#+\s*$/, '')
+      // From the heading's own start, not the line's: `> # Title` is a heading inside a quote.
+      const text = state.doc.sliceString(n.from, Math.min(n.to, state.doc.lineAt(n.from).to)).replace(/^\s*#{1,6}\s*/, '').replace(/\s+#+\s*$/, '')
         .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*|~~|`/g, '').trim();   // a label, so without the inline markup
       outlineItems.push({ from: n.from, level: Number(m[1]), text: text || '(empty heading)' });
       return false;
@@ -995,6 +1120,8 @@ function toggleRaw() { chooseMode(!rawOn); }
 // =====================================================================
 // Boot
 // =====================================================================
+const inField = () => { const a = document.activeElement; return !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA'); };
+
 async function boot() {
   document.documentElement.style.setProperty('--indent', `${INDENT_EM}em`);
   view = new EditorView({ state: makeState(''), parent: $('editor') });
@@ -1017,20 +1144,25 @@ async function boot() {
       case 'save-as': return saveAs();
       case 'new-document': return newDocument();
       case 'reveal': return api.reveal(current.file);
-      case 'rename': if (current.file) { await revealInTree(current.file); startRename(current.file); } return;
-      case 'undo': undo(view); return;
-      case 'redo': redo(view); return;
+      case 'rename': if (current.file) { setSidebar(true); await revealInTree(current.file); startRename(current.file); } return;   // the name is edited in its sidebar row
+      // The menu owns these keys, so they arrive here even while typing in the Find or rename
+      // field. There they belong to that field, not to the document behind it.
+      case 'undo': if (inField()) document.execCommand('undo'); else undo(view); return;
+      case 'redo': if (inField()) document.execCommand('redo'); else redo(view); return;
       case 'find': toggleFind(view); return;
-      case 'bold': toggleWrap(view, '**'); return;
-      case 'italic': toggleWrap(view, '_'); return;
-      case 'bullet': toggleBullet(view); return;
+      case 'bold': if (!inField()) toggleWrap(view, '**'); return;
+      case 'italic': if (!inField()) toggleWrap(view, '_'); return;
+      case 'bullet': if (!inField()) toggleBullet(view); return;
       case 'toggle-sidebar': setSidebar($('sidebar').classList.contains('hidden')); return;
       case 'toggle-outline': setOutline($('outline').classList.contains('hidden')); return;
       case 'toggle-raw': return toggleRaw();
     }
   });
-  let openedFromOS = false;
-  api.onOpenPath((file) => { openedFromOS = true; openFile(file); });   // routed here by the main process
+  // A path routed here by the main process. It can arrive while the saved folder and file are
+  // still being restored below; it waits for that, or the two would race for the sidebar.
+  let openedFromOS = false, booted;
+  const ready = new Promise((resolve) => { booted = resolve; });
+  api.onOpenPath((file) => { openedFromOS = true; ready.then(() => openFile(file)); });
   api.onFileChanged((file) => { if (file === current.file) mergeFromDisk(file); });
   api.onPathRenamed(onPathRenamed);
   api.onLineNumbers((on) => { lineNumbersOn = on; view.dispatch({ effects: gutter.reconfigure(on ? lineNumbers() : []) }); });
@@ -1041,8 +1173,11 @@ async function boot() {
   document.addEventListener('drop', (e) => {
     e.preventDefault();
     const f = e.dataTransfer.files[0];
-    if (f && f.path) openFile(f.path);
+    const p = f && api.pathForFile(f);   // File.path no longer exists in Electron
+    if (p) openFile(p);
   });
+  // Files an agent created or removed while the window was in the background.
+  window.addEventListener('focus', () => { refreshFolder(); });
 
   const st = await api.getState();
   preferRaw = !!st.raw;
@@ -1056,10 +1191,16 @@ async function boot() {
   if (st.folder) await loadFolder(st.folder, st.expanded || []);
   if (st.file && !openedFromOS) {
     // A folder remembered as the file (older builds did this) is shown as the sidebar instead.
-    if ((await api.probeFile(st.file)) === 'dir') { await loadFolder(st.file); api.setState({ file: null }); }
-    else { try { await loadFile(st.file); } catch {} }
+    // Anything else that cannot be edited (gone, binary, not UTF-8) is not loaded: this path is
+    // also how File > Open and Finder hand a file over, and reading such a file as text and
+    // saving it would damage it. The window forgets it, so it counts as empty and is reused.
+    const kind = await api.probeFile(st.file);
+    if (kind === 'dir') { await loadFolder(st.file); api.setState({ file: null }); }
+    else if (kind !== 'text') { notOpened(st.file, kind); api.setState({ file: null }); }
+    else { try { await loadFile(st.file); } catch (err) { notOpened(st.file); api.setState({ file: null }); } }
   }
   updateOutline();
   view.focus();
+  booted();
 }
 boot();

@@ -150,6 +150,20 @@ export function keepDroppedSides(ours, edits) {
   return kept;
 }
 
+// Edits that touch (one ends on the line the next starts on) become one edit. They come out
+// touching when the lines that separated two changes on disk were deleted in the editor, and
+// the editor cannot apply them one by one: a deletion that runs to the end of the document also
+// takes the line break before it, which the edit in front may already have removed.
+export function joinTouching(edits) {
+  const out = [];
+  for (const e of edits) {
+    const last = out[out.length - 1];
+    if (last && e.from === last.to) { last.to = e.to; last.lines = [...last.lines, ...e.lines]; }
+    else out.push({ ...e });
+  }
+  return out;
+}
+
 // Apply line edits to an array of lines (used for testing; the editor applies them as changes).
 export function applyLineEdits(lines, edits) {
   const out = lines.slice();
