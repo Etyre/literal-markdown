@@ -3,7 +3,7 @@
 // user-data folder (so the installed app's state.json is never touched, and Literal can stay
 // open), drives the editor, and checks what ends up in the document and on disk.
 // Run with `npm test`. The checks themselves are in test/scenarios.js.
-const { app, dialog, shell } = require('electron');
+const { app, dialog, shell, Menu } = require('electron');
 const fs = require('fs'), os = require('os'), path = require('path');
 
 const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'literal-test-'));
@@ -32,11 +32,17 @@ let started = false;
 // Nothing of a test run may appear on screen. The window has to be "shown" for the page to lay
 // out and run its timers, so it is shown fully transparent, ignores the mouse, and the app
 // keeps out of the Dock. It never needs to be in front of anything.
-if (app.dock) app.dock.hide();
+// The exception is LITERAL_FOCUSED=1 (`npm run test:focused`): real key presses only reach an
+// app that is in front, so that run shows the window, takes the keyboard for about half a
+// minute, and must not be started while someone is typing.
+const FOCUSED = process.env.LITERAL_FOCUSED === '1';
+if (app.dock && !FOCUSED) app.dock.hide();
 app.on('browser-window-created', (_e, win) => {
-  win.setOpacity(0);
-  win.setIgnoreMouseEvents(true);
-  win.setHasShadow(false);
+  if (!FOCUSED) {
+    win.setOpacity(0);
+    win.setIgnoreMouseEvents(true);
+    win.setHasShadow(false);
+  }
   // A window that is hidden or covered has its timers slowed to one a second, which made checks
   // that wait on the editor's own short timers (the outline's 150 ms) fail now and then.
   win.webContents.setBackgroundThrottling(false);
@@ -63,9 +69,38 @@ app.on('browser-window-created', (_e, win) => {
         console.log(`${ok ? 'ok  ' : 'FAIL'}  ${label}${ok ? '' : `\n        got      ${JSON.stringify(actual)}\n        expected ${JSON.stringify(expected)}`}`);
       },
     };
+    // A real key press, through macOS, so it takes the same road as the keyboard: the menu's
+    // accelerators included. Sent only while this app is the frontmost one; if something else
+    // has come to the front the key is not sent and the run stops, rather than type into it.
+    const KEY_CODES = { '1': 18, '2': 19, '3': 20, '0': 29, '7': 26, '8': 28, '9': 25, '\\': 42, ']': 30, '[': 33, '/': 44 };
+    t.key = async (key, mods = []) => {
+      const using = mods.length ? ` using {${mods.map((m) => `${m} down`).join(', ')}}` : '';
+      const press = key in KEY_CODES ? `key code ${KEY_CODES[key]}${using}` : `keystroke ${JSON.stringify(key)}${using}`;
+      const script = `tell application "System Events"\nif (unix id of first process whose frontmost is true) is ${process.pid} then\n${press}\nreturn "sent"\nend if\nreturn "not frontmost: " & (name of first process whose frontmost is true)\nend tell`;
+      const out = await new Promise((resolve) => require('child_process').execFile('osascript', ['-e', script], (err, stdout, stderr) => resolve(err ? `error: ${stderr.trim()}` : stdout.trim())));
+      if (out !== 'sent') throw new Error(`key ${mods.join('+')}+${key} was not sent (${out})`);
+      await wait(350);
+    };
+    // The menu item that owns an accelerator, chosen as if from the menu. This is what a key press
+    // comes down to once macOS has matched it, for when real key presses are not permitted.
+    t.accel = async (accelerator) => {
+      const find = (items) => { for (const it of items) { if (it.accelerator === accelerator) return it; const sub = it.submenu && find(it.submenu.items); if (sub) return sub; } return null; };
+      const item = find(Menu.getApplicationMenu().items);
+      if (!item) throw new Error(`no menu item has the accelerator ${accelerator}`);
+      item.click(undefined, win, win.webContents);
+      await wait(300);
+    };
+    // A real mouse click at the middle of the first element matching the selector.
+    t.click = async (selector, { modifiers = [], clickCount = 1 } = {}) => {
+      const r = await ev(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const b = el.getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`);
+      if (!r) throw new Error(`nothing matches ${selector}`);
+      for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, x: r.x, y: r.y, button: 'left', clickCount, modifiers });
+      await wait(300);
+    };
+    if (FOCUSED) { win.show(); win.focus(); app.focus({ steal: true }); }
     await wait(900);
     // LITERAL_SCENARIO=/path/to/file.js runs that file instead, for trying things out.
-    try { await require(process.env.LITERAL_SCENARIO || './scenarios.js')(t); }
+    try { await require(process.env.LITERAL_SCENARIO || (FOCUSED ? './focused.js' : './scenarios.js'))(t); }
     catch (e) { problems.push(`scenario stopped: ${e.stack}`); }
     for (const p of problems) console.log(`FAIL  ${p}`);
     console.log(`${passed} passed, ${failed + problems.length} failed`);

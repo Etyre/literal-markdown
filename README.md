@@ -34,6 +34,7 @@ The Find panel (⌘F) is the only text input besides the document itself. Its se
 | `src/styles.css` | Colours (light and dark), sidebar, top bar, status bar, indent guides, whitespace highlight. Editor fonts live in `renderer.js` (see Gotchas). |
 | `test/harness.js` | End-to-end test driver: runs the real app hidden, with its own data folder, and gives the checks helpers to type, use the menu, open files and read the result. |
 | `test/scenarios.js` | The end-to-end checks, one block per bug that has been fixed. Add to it with every fix. |
+| `test/focused.js` | The checks that need a visible window in front: every menu shortcut, real typing, mouse clicks, ⌘-click. Run by `npm run test:focused`. |
 | `test/merge-fuzz.mjs` | 40,000 random three-way merges and conflict rewrites against `src/merge.js`. |
 | `package.json` | Scripts (`build`, `start`, `test`, `package`, `install-app`), electron-builder config (app id, product name, Markdown file associations), dependencies. |
 | `package-lock.json` | Locked dependency versions. |
@@ -62,6 +63,7 @@ npm install                     # once, or after dependencies change
 npm start                       # build and launch from source
 npm start -- path/to/file.md    # open a file on launch
 npm test                        # build, fuzz the merge code, then drive the real app through test/scenarios.js
+npm run test:focused            # shortcuts and mouse clicks in a visible window; takes the keyboard for half a minute
 npm run build                   # just rebuild out/renderer.js (safe while Literal.app is running)
 npm run install-app             # build, package and install to /Applications (quit Literal first)
 npm run icon                    # after editing build/icon.svg: regenerate icon.icns and icon.png
@@ -71,7 +73,9 @@ npm run icon                    # after editing build/icon.svg: regenerate icon.
 attributes and ad-hoc signs it. The build declares `.md`, `.markdown` and `.mdown` as document types, so Literal
 appears in Finder's Open With menu.
 
-`npm test` is the proof that it works. It runs the real main process and editor in an invisible window (fully transparent, not in the Dock, never focused) with a temporary data folder and temporary files, so nothing appears on screen, it never touches `state.json` or your documents, and it is safe to run while Literal.app is open. `LITERAL_SCENARIO=/path/to/file.js npx electron test/harness.js` runs a file of your own instead of `test/scenarios.js`, for trying something out. It prints one line per check and exits non-zero if any fail. (Electron logs an `EACCES` error in the middle: that is the check that a failed save is reported.) Not covered: dropping a file on the window (a simulated drag hangs a hidden window), the menu's keyboard shortcuts, and anything about the packaged app.
+`npm test` is the proof that it works. It runs the real main process and editor in an invisible window (fully transparent, not in the Dock, never focused) with a temporary data folder and temporary files, so nothing appears on screen, it never touches `state.json` or your documents, and it is safe to run while Literal.app is open. `LITERAL_SCENARIO=/path/to/file.js npx electron test/harness.js` runs a file of your own instead of `test/scenarios.js`, for trying something out. It prints one line per check and exits non-zero if any fail. (Electron logs an `EACCES` error in the middle: that is the check that a failed save is reported.) `npm run test:focused` is the second half: it shows a window, brings it to the front and goes through every menu shortcut, typing over selections, clicking outline headings and checkboxes, double-click selection and ⌘-click on a link. With Accessibility permission (System Settings > Privacy & Security > Accessibility, for the app the command is run from) the keys are pressed through macOS, and only while the test window is the frontmost app. Without it, the run says so and chooses each shortcut's menu item directly, which checks everything except macOS matching the key to the menu item. Do not start it while typing in another app.
+
+Not covered by either: dropping a file on the window (a simulated drag hangs the app) and anything about the packaged app.
 
 To look at a rendering: the main process has a screenshot aid that opens a file, renders it, saves a
 PNG and quits, which proves the whole build, open and render path end to end.
