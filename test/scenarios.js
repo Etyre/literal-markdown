@@ -76,7 +76,10 @@ module.exports = async (t) => {
   check('Body Text removes the heading', await doc(), 'Title');
 
   // ---- Typing an opening character over a selection wraps it
-  const typeChar = async (ch) => { await ev(`(() => { literalView.focus(); document.execCommand('insertText', false, ${JSON.stringify(ch)}); })()`); await wait(100); };
+  // Real key input, not document.execCommand: Chrome fires no `beforeinput` for execCommand, and
+  // that event is where typing over a selection is handled.
+  const typeChar = async (ch, pause = 120) => { await ev('literalView.focus()'); win.webContents.sendInputEvent({ type: 'char', keyCode: ch }); await wait(pause); };
+  const typeChar2 = (ch) => typeChar(ch, 60);
   await setDoc('say hello now', 4, 9); await typeChar('(');
   check('( over a selection wraps it and keeps it selected', [await doc(), await sel()], ['say (hello) now', [5, 10]]);
   await typeChar('['); await typeChar('"');
@@ -87,6 +90,45 @@ module.exports = async (t) => {
   check('an ordinary character still replaces the selection', await doc(), 'say x now');
   await setDoc('say now', 4); await typeChar('(');
   check('( with nothing selected is just typed', await doc(), 'say (now');
+
+  await setDoc('para\n- b\nmore', 0, 5); await wait(200); await typeChar('x');
+  check('typing over a selection that ends at a bullet line keeps the bullet', await doc(), 'x- b\nmore');
+  await setDoc('- a\n- b', 2, 6); await wait(200); await typeChar('x');
+  check('typing over a selection that runs into the next bullet replaces exactly that text', await doc(), '- xb');
+  await setDoc('# H\n\nline one\nline two', 5, 14); await typeChar('(');
+  check('wrapping a whole-line selection leaves its line break outside', await doc(), '# H\n\n(line one)\nline two');
+  await setDoc('# Title\ntext\nmore', 2, 12); await wait(200); await typeChar('*');
+  check('wrapping from the start of a heading goes inside the #', await doc(), '# *Title\ntext*\nmore');
+  await setDoc('# H\n\nline one\nline two', 5, 14); await menu('link');
+  check('Link on a whole-line selection', await doc(), '# H\n\n[line one]()\nline two');
+  await setDoc('# Title', 0, 7); await menu('bold');
+  check('Bold on a whole heading goes inside the #', await doc(), '# **Title**');
+  await setDoc('a`b', 0, 3); await menu('code');
+  check('Inline Code around a backtick uses a longer fence', await doc(), '``a`b``');
+  await setDoc('![alt](p.png)', 4); await wait(200); await menu('link');
+  check('Link inside an image selects its address', [await doc(), await sel()], ['![alt](p.png)', [7, 12]]);
+  await setDoc('see [foo][bar] x', 6); await wait(200); await menu('link');
+  check('Link inside a reference link changes nothing', await doc(), 'see [foo][bar] x');
+  await setDoc('a [d](http://x)', 15); await wait(200); await menu('link');
+  check('Link right after a link starts a new one', await doc(), 'a [d](http://x)[]()');
+  await setDoc('go www.example.com now', 3, 18); await menu('link');
+  check('Link on a www address adds https', await doc(), 'go [](https://www.example.com) now');
+  await setDoc('', 0); await menu('bullet'); await typeChar2('x');
+  check('typing after Bullet List on an empty line goes after the bullet', await doc(), '- x');
+  await setDoc('- [x] done\nplain', 0, 16); await menu('task');
+  check('Checklist leaves a ticked item ticked', await doc(), '- [x] done\n- [ ] plain');
+  await setDoc('a\n  b\n  c\nd', 0, 11); await menu('number');
+  check('Numbered List counts each depth separately', await doc(), '1. a\n  1. b\n  2. c\n2. d');
+  await setDoc('> quote', 3); await menu('heading-2');
+  check('Heading inside a quote goes after the >', await doc(), '> ## quote');
+  await menu('heading-2');
+  check('and comes off again', await doc(), '> quote');
+  await setDoc('> quote', 3); await menu('bullet');
+  check('Bullet List inside a quote goes after the >', await doc(), '> - quote');
+  await setDoc('```\ncode\n```', 5); await wait(200); await menu('heading-1');
+  check('Heading leaves a line of code alone', await doc(), '```\ncode\n```');
+  await setDoc('see docs here', 4, 8); await menu('link'); await typeChar2('u'); await menu('undo');
+  check('one Undo after a command and typing removes only the typing', await doc(), 'see [docs]() here');
 
   // ---- Keys the menu owns must not be taken by the editor first
   const swallowed = await ev(`(() => {

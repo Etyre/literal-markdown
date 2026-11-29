@@ -29,7 +29,14 @@ shell.openExternal = async (u) => { handedToOS.push(u); };
 const problems = [];
 process.on('uncaughtException', (e) => problems.push(`main process exception: ${e.message}`));
 let started = false;
+// Nothing of a test run may appear on screen. The window has to be "shown" for the page to lay
+// out and run its timers, so it is shown fully transparent, ignores the mouse, and the app
+// keeps out of the Dock. It never needs to be in front of anything.
+if (app.dock) app.dock.hide();
 app.on('browser-window-created', (_e, win) => {
+  win.setOpacity(0);
+  win.setIgnoreMouseEvents(true);
+  win.setHasShadow(false);
   // A window that is hidden or covered has its timers slowed to one a second, which made checks
   // that wait on the editor's own short timers (the outline's 150 ms) fail now and then.
   win.webContents.setBackgroundThrottling(false);
@@ -57,7 +64,8 @@ app.on('browser-window-created', (_e, win) => {
       },
     };
     await wait(900);
-    try { await require('./scenarios.js')(t); }
+    // LITERAL_SCENARIO=/path/to/file.js runs that file instead, for trying things out.
+    try { await require(process.env.LITERAL_SCENARIO || './scenarios.js')(t); }
     catch (e) { problems.push(`scenario stopped: ${e.stack}`); }
     for (const p of problems) console.log(`FAIL  ${p}`);
     console.log(`${passed} passed, ${failed + problems.length} failed`);

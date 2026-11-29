@@ -8,7 +8,7 @@ import {
   EditorView, keymap, Decoration, ViewPlugin, WidgetType,
   drawSelection, dropCursor, highlightActiveLine, highlightTrailingWhitespace, lineNumbers,
 } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, indentLess, undo, redo } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap, isolateHistory, indentLess, undo, redo } from '@codemirror/commands';
 import { search, searchKeymap, openSearchPanel, closeSearchPanel, searchPanelOpen, findNext, findPrevious, setSearchQuery, SearchQuery } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, ensureSyntaxTree, indentUnit } from '@codemirror/language';
@@ -392,12 +392,31 @@ function insertNewline(view) {
   return true;
 }
 
+// Each formatting command is its own undo step. Without this CodeMirror's history joins it to
+// whatever is typed in the next half second, and one ⌘Z removes both.
+const ONE_UNDO = isolateHistory.of('full');
+
+// The part of a selection that markers go around. Not the line break a whole-line selection
+// (a triple-click) ends with, and not the block marker the first line starts with: wrapping
+// those gives `[line\n]()` and `**# Title**`. In Rendered mode a selection that starts at the
+// visible start of a heading or list item includes its hidden marker (see selectHiddenPrefix),
+// so the second case is the usual one there.
+function wrapRange(state, range) {
+  let { from, to } = range;
+  if (from === to) return { from, to };
+  if (to === state.doc.lineAt(to).from) to -= 1;
+  const first = state.doc.lineAt(from);
+  const prefix = first.from + /^[ \t]*(?:(?:#{1,6}|>)[ \t]+|(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)*/.exec(first.text)[0].length;
+  if (from < prefix && prefix <= to) from = prefix;
+  return { from, to };
+}
+
 function toggleWrap(view, wrap) {
   const { state } = view;
   const n = wrap.length;
   const [type, markName] = { '**': ['StrongEmphasis', 'EmphasisMark'], '_': ['Emphasis', 'EmphasisMark'], '~~': ['Strikethrough', 'StrikethroughMark'], '`': ['InlineCode', 'CodeMark'] }[wrap];
   const tr = state.changeByRange((range) => {
-    let { from, to } = range;
+    let { from, to } = wrapRange(state, range);
     // Already inside text of this kind (bold, italic, struck, code), anywhere in it: take that pair of markers off.
     const parsed = ensureSyntaxTree(state, to, 100) || syntaxTree(state);
     for (const side of [1, -1]) {
@@ -435,9 +454,15 @@ function toggleWrap(view, wrap) {
     if (text.startsWith(wrap) && text.endsWith(wrap) && text.length >= 2 * n) {
       return { changes: { from, to, insert: text.slice(n, -n) }, range: EditorSelection.range(from, to - 2 * n) };
     }
-    return { changes: [{ from, insert: wrap }, { from: to, insert: wrap }], range: EditorSelection.range(from + n, to + n) };
+    // Code that itself contains backticks needs a longer fence, and a space where it would touch one.
+    let open = wrap, close = wrap;
+    if (wrap === '`' && text.includes('`')) {
+      const fence = '`'.repeat(Math.max(...text.match(/`+/g).map((run) => run.length)) + 1);
+      open = fence + (text.startsWith('`') ? ' ' : ''); close = (text.endsWith('`') ? ' ' : '') + fence;
+    }
+    return { changes: [{ from, insert: open }, { from: to, insert: close }], range: EditorSelection.range(from + open.length, to + open.length) };
   });
-  view.dispatch(tr, { userEvent: 'input' });
+  view.dispatch(tr, { userEvent: 'input', annotations: ONE_UNDO });
   return true;
 }
 
@@ -466,24 +491,49 @@ function indentLines(view) {
   return true;
 }
 
-// Bullet, numbered and check lists (Format menu). If every selected line already is that kind
-// of item the marker comes off; otherwise every line becomes one, whatever it was before.
-// Blank lines inside a multi-line selection are left alone.
-function toggleList(view, kind) {
-  const { state } = view;
+// The lines a list or heading command changes: the selected ones, without the blank lines of a
+// multi-line selection and without lines of code. `at` is where the line's own text starts,
+// after any `>` of a quote it is in, so a heading or list can be made inside a quote.
+function commandLines(state) {
   const lines = new Map();
   for (const l of selectedLines(state)) lines.set(l.from, l);
-  const items = [...lines.values()].filter((l) => lines.size === 1 || l.text.trim() !== '').map((l) => {
-    const m = LIST_RE.exec(l.text);   // indent, marker, space, task box
+  const inCode = (l) => {
+    const parsed = ensureSyntaxTree(state, l.to, 50);
+    if (!parsed) return false;
+    for (let nd = parsed.resolveInner(l.from + /^[ \t]*/.exec(l.text)[0].length, 1); nd; nd = nd.parent) if (nd.name === 'FencedCode' || nd.name === 'CodeBlock') return true;
+    return false;
+  };
+  return [...lines.values()].filter((l) => (lines.size === 1 || l.text.trim() !== '') && !inCode(l)).map((l) => {
+    const quote = /^(?:[ \t]{0,3}>[ \t]?)*/.exec(l.text)[0].length;
+    return { at: l.from + quote, text: l.text.slice(quote) };
+  });
+}
+
+// Bullet, numbered and check lists (Format menu). If every selected line already is that kind
+// of item the marker comes off; otherwise every line that is not becomes one, whatever it was
+// before. Items that already are keep their marker as written (a ticked box stays ticked).
+// Numbers count separately at each depth of indentation.
+function toggleList(view, kind) {
+  const { state } = view;
+  const items = commandLines(state).map(({ at, text }) => {
+    const m = LIST_RE.exec(text);   // indent, marker, space, task box
     const is = !m ? null : m[4] ? 'task' : /\d/.test(m[2]) ? 'number' : 'bullet';
-    const indent = m ? m[1] : /^[ \t]*/.exec(l.text)[0];
-    const prefixEnd = l.from + (m ? m[1].length + m[2].length + m[3].length + (m[4] || '').length : indent.length);
-    return { from: l.from + indent.length, to: prefixEnd, is };
+    const indent = m ? m[1] : /^[ \t]*/.exec(text)[0];
+    return { from: at + indent.length, to: at + (m ? m[1].length + m[2].length + m[3].length + (m[4] || '').length : indent.length), is, depth: indent.length };
   });
   const remove = items.every((it) => it.is === kind);
-  let n = 0;
-  const changes = items.map((it) => ({ from: it.from, to: it.to, insert: remove ? '' : kind === 'bullet' ? '- ' : kind === 'task' ? '- [ ] ' : `${++n}. ` }));
-  view.dispatch({ changes, userEvent: 'input' });
+  const counts = new Map();
+  const changes = [];
+  for (const it of items) {
+    for (const d of [...counts.keys()]) if (d > it.depth) counts.delete(d);
+    counts.set(it.depth, (counts.get(it.depth) || 0) + 1);
+    if (remove) changes.push({ from: it.from, to: it.to });
+    else if (kind === 'number') changes.push({ from: it.from, to: it.to, insert: `${counts.get(it.depth)}. ` });
+    else if (it.is !== kind) changes.push({ from: it.from, to: it.to, insert: kind === 'bullet' ? '- ' : '- [ ] ' });
+  }
+  const cs = state.changes(changes);
+  // Mapped forwards, so a cursor at the start of the line ends up after the new marker.
+  view.dispatch({ changes: cs, selection: state.selection.map(cs, 1), userEvent: 'input', annotations: ONE_UNDO });
   return true;
 }
 
@@ -491,65 +541,73 @@ function toggleList(view, kind) {
 // into body text.
 function setHeading(view, level) {
   const { state } = view;
-  const lines = new Map();
-  for (const l of selectedLines(state)) lines.set(l.from, l);
-  const items = [...lines.values()].filter((l) => lines.size === 1 || l.text.trim() !== '').map((l) => {
-    const m = /^( {0,3})(#{1,6})([ \t]+|$)/.exec(l.text);
-    return { from: l.from + (m ? m[1].length : 0), to: l.from + (m ? m[0].length : 0), level: m ? m[2].length : 0 };
+  const items = commandLines(state).map(({ at, text }) => {
+    const m = /^( {0,3})(#{1,6})([ \t]+|$)/.exec(text);
+    return { from: at + (m ? m[1].length : 0), to: at + (m ? m[0].length : 0), level: m ? m[2].length : 0 };
   });
   const off = level === 0 || items.every((it) => it.level === level);
-  const changes = items.map((it) => ({ from: it.from, to: it.to, insert: off ? '' : `${'#'.repeat(level)} ` }));
-  const cs = state.changes(changes);
-  view.dispatch({ changes: cs, selection: state.selection.map(cs, 1), userEvent: 'input' });
+  const cs = state.changes(items.map((it) => ({ from: it.from, to: it.to, insert: off ? '' : `${'#'.repeat(level)} ` })));
+  view.dispatch({ changes: cs, selection: state.selection.map(cs, 1), userEvent: 'input', annotations: ONE_UNDO });
   return true;
 }
 
 // ⌘K. Selected text becomes the link's text and the cursor lands between the parentheses,
 // ready for the address. A selected address goes in the parentheses instead and the cursor
-// lands in the brackets, as it does with nothing selected. Inside a link that already exists,
-// its address is selected for editing.
+// lands in the brackets, as it does with nothing selected. Inside a link or image that already
+// exists its address is selected for editing; a new link is never started inside one.
 function insertLink(view) {
   const { state } = view;
   const parsed = ensureSyntaxTree(state, state.selection.main.to, 100) || syntaxTree(state);
   const tr = state.changeByRange((range) => {
-    const { from, to } = range;
+    const { from, to } = wrapRange(state, range);
     for (const side of [1, -1]) {
       for (let nd = parsed.resolveInner(from, side); nd; nd = nd.parent) {
-        if (nd.name !== 'Link' || nd.from > from || nd.to < to) continue;
+        // Strictly inside: a cursor right after one link is the place to start the next.
+        if (!/^(Link|Image|Autolink)$/.test(nd.name) || nd.from >= from || nd.to <= to) continue;
         const url = nd.getChild('URL');
         if (url) return { range: EditorSelection.range(url.from, url.to) };
         const marks = nd.getChildren('LinkMark');   // [ ] ( ) : an empty address sits before the last one
-        if (marks.length === 4) return { range: EditorSelection.cursor(marks[3].from) };
+        if (nd.name !== 'Autolink' && marks.length === 4) return { range: EditorSelection.cursor(marks[3].from) };
+        return { range };   // a reference link `[text][ref]`: its address is elsewhere
       }
     }
     const text = state.doc.sliceString(from, to);
     if (/^(https?:\/\/|mailto:|www\.)\S+$/i.test(text)) {
-      return { changes: { from, to, insert: `[](${text})` }, range: EditorSelection.cursor(from + 1) };
+      // A bare www. address would be read as a file next to this one.
+      const url = /^www\./i.test(text) ? `https://${text}` : text;
+      return { changes: { from, to, insert: `[](${url})` }, range: EditorSelection.cursor(from + 1) };
     }
     return {
       changes: [{ from, insert: '[' }, { from: to, insert: ']()' }],
-      range: EditorSelection.cursor(range.empty ? from + 1 : to + 3),
+      range: EditorSelection.cursor(from === to ? from + 1 : to + 3),
     };
   });
-  view.dispatch(tr, { scrollIntoView: true, userEvent: 'input' });
+  view.dispatch(tr, { scrollIntoView: true, userEvent: 'input', annotations: ONE_UNDO });
   view.focus();
   return true;
 }
 
-// Typing an opening character over a selection wraps the selection instead of replacing it.
-// The text stays selected, so a second * makes bold and a ( after a [ nests. With nothing
-// selected the character is typed as usual: no closing half is ever added on its own.
+// Typing over a selection is done here, on the document, instead of being left to the browser.
+// Left alone, the browser edits the page and CodeMirror reads the result back; when the
+// selection ends at a line whose marker is drawn as a widget (a bullet, a hidden #) that
+// reading goes wrong: the marker is lost and the widget's own text, the bullet glyph, is
+// written into the file.
+// An opening character wraps the selection instead of replacing it. The text stays selected,
+// so a second * makes bold and a ( after a [ nests. With nothing selected nothing here applies:
+// the character is typed as usual and no closing half is ever added on its own.
 const SURROUND = { '(': ')', '[': ']', '{': '}', '<': '>', '"': '"', "'": "'", '`': '`', '*': '*', '_': '_', '~': '~', '“': '”', '‘': '’' };
-const surroundSelection = EditorView.inputHandler.of((v, from, to, text) => {
+function typeOverSelection(v, text) {
+  const { state } = v;
   const close = SURROUND[text];
-  const sel = v.state.selection;
-  if (!close || v.composing || sel.ranges.some((r) => r.empty) || from !== sel.main.from || to !== sel.main.to) return false;
-  v.dispatch(v.state.changeByRange((r) => ({
-    changes: [{ from: r.from, insert: text }, { from: r.to, insert: close }],
-    range: EditorSelection.range(r.anchor + 1, r.head + 1),
-  })), { userEvent: 'input.type', scrollIntoView: true });
-  return true;
-});
+  if (!close) { v.dispatch(state.replaceSelection(text), { userEvent: 'input.type', scrollIntoView: true }); return; }
+  v.dispatch(state.changeByRange((r) => {
+    const { from, to } = wrapRange(state, r);
+    return {
+      changes: [{ from, insert: text }, { from: to, insert: close }],
+      range: r.anchor <= r.head ? EditorSelection.range(from + 1, to + 1) : EditorSelection.range(to + 1, from + 1),
+    };
+  }), { userEvent: 'input.type', scrollIntoView: true, annotations: ONE_UNDO });
+}
 
 // =====================================================================
 // Editor setup
@@ -634,7 +692,6 @@ function makeState(text) {
       spell.of(spellAttrs(spellOn)),
       gutter.of(lineNumbersOn ? lineNumbers() : []),
       selectHiddenPrefix,
-      surroundSelection,
       keymap.of([
         { key: 'Enter', run: insertNewline },
         // Ctrl-b / Ctrl-i alongside the menu's ⌘B / ⌘I (listed before defaultKeymap, which binds Ctrl-b to cursor-left on macOS).
@@ -663,6 +720,14 @@ function makeState(text) {
         for (const tr of u.transactions) for (const ef of tr.effects) if (ef.is(setSearchQuery)) saveFindDraft(ef.value);
       }),
       EditorView.domEventHandlers({
+        // See typeOverSelection. Composition (accents, CJK input) is left to the browser: it
+        // cannot be taken over part-way.
+        beforeinput(e, v) {
+          if (e.inputType !== 'insertText' || !e.data || e.isComposing || v.composing || v.state.selection.main.empty) return false;
+          e.preventDefault();
+          typeOverSelection(v, e.data);
+          return true;
+        },
         click(e) {
           const a = e.target.closest && e.target.closest('.lm-link');
           if (a && (e.metaKey || e.ctrlKey)) {
