@@ -51,7 +51,7 @@ const focusedWindow = () => BrowserWindow.getFocusedWindow() || [...windows.keys
 // is kept as state.json.bak. A file that does not parse is not treated as "no windows" (the
 // next save would then make that true): the backup is used, and the bad file is moved aside.
 const statePath = () => path.join(app.getPath('userData'), 'state.json');
-function loadState() {
+function loadState(atLaunch = false) {
   let st = null;
   for (const file of [statePath(), `${statePath()}.bak`]) {
     let text;
@@ -61,7 +61,7 @@ function loadState() {
       if (st && typeof st === 'object') {
         // What this launch started from, kept until the next launch: the .bak is only one write
         // behind, so it cannot give back a list that was already wrong when it was saved.
-        try { fs.writeFileSync(`${statePath()}.launch`, text); } catch {}
+        if (atLaunch) { try { fs.writeFileSync(`${statePath()}.launch`, text); } catch {} }
         break;
       }
       st = null;
@@ -283,7 +283,9 @@ function createWindow(initial = {}) {
   });
   // Nothing can be saved from a page that has died; do not keep asking about it. (Not on
   // 'unresponsive': that can fire for a healthy page after the main process sat in a prompt.)
-  win.webContents.on('render-process-gone', () => { rec.dirty = false; giveUpOn(rec); });
+  win.webContents.on('render-process-gone', () => { rec.dirty = false; rec.claimed = null; rec.pendingOpen = null; giveUpOn(rec); });
+  // A page that never loads cannot report that it dealt with the path it was being held for.
+  win.webContents.on('did-fail-load', () => { rec.claimed = null; rec.pendingOpen = null; });
   return win;
 }
 
@@ -296,11 +298,11 @@ function openPath(file) {
   for (const [w, r] of windows) {
     if (r.claimed === file || (!r.unloaded && (isDir ? r.state.folder : r.state.file) === file)) { w.focus(); return w; }
     // The window that could not load this very file at launch is the one to load it now.
-    if (r.unloaded && r.state.file === file && !r.dirty && !r.claimed) { r.claimed = file; w.webContents.send('open-path', file); w.focus(); return w; }
+    if (r.unloaded && r.state.file === file && !r.dirty && !r.claimed && !w.webContents.isCrashed()) { r.claimed = file; w.webContents.send('open-path', file); w.focus(); return w; }
   }
   const focused = focusedWindow();
   const rec = focused && windows.get(focused);
-  if (rec && (!rec.state.file || rec.unloaded) && !rec.dirty && !rec.claimed) {
+  if (rec && (!rec.state.file || rec.unloaded) && !rec.dirty && !rec.claimed && !focused.webContents.isCrashed()) {
     // Claimed at once, by path: three files opened together each used to see the same empty
     // window and all go to it, so only the last one opened. The renderer reports when it has
     // dealt with the path, whatever came of it ('open-settled'), and the claim ends there.
@@ -623,7 +625,7 @@ app.whenReady().then(() => {
   if (!firstInstance) return;
   // The packaged app gets its icon from the bundle; `npm start` would otherwise show Electron's.
   if (!app.isPackaged && app.dock) app.dock.setIcon(path.join(__dirname, 'build', 'icon.png'));
-  const st = loadState();
+  const st = loadState(true);
   globalRaw = !!st.raw;
   globalSpell = st.spell !== false;
   globalLineNumbers = !!st.lineNumbers;
