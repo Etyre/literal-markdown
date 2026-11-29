@@ -128,6 +128,38 @@ function resolveImage(src) {
   return 'file://' + path.split('/').map(encodeURIComponent).join('/');
 }
 
+// Square brackets are only a link when they lead somewhere. `[text](address)` does; `[text]`
+// and `[text][label]` do only if the document defines that label (`[label]: address`). The
+// parser calls every one of them a Link, so `[TODO]`, `[1]` or `[sic]` in ordinary prose would
+// otherwise be drawn as links with their brackets hidden.
+const defsCache = new WeakMap();   // per document text, so the scan runs once per edit
+const normLabel = (label) => label.trim().replace(/\s+/g, ' ').toLowerCase();
+function linkDefs(doc) {
+  let defs = defsCache.get(doc);
+  if (!defs) {
+    defs = new Map();
+    const re = /^ {0,3}\[([^\]\n^][^\]\n]*)\]:[ \t]*<?([^\s>]+)>?/gm;   // not `[^1]:`, a footnote
+    for (let m, text = doc.toString(); (m = re.exec(text));) if (!defs.has(normLabel(m[1]))) defs.set(normLabel(m[1]), m[2]);
+    defsCache.set(doc, defs);
+  }
+  return defs;
+}
+// The address a Link or Image node leads to, or null if it is just text in brackets.
+function linkTarget(state, node) {
+  const url = node.getChild('URL');
+  if (url) return state.doc.sliceString(url.from, url.to);
+  const marks = node.getChildren('LinkMark');
+  if (marks.length < 2) return null;
+  const label = node.getChild('LinkLabel');
+  let name = label ? state.doc.sliceString(label.from + 1, label.to - 1) : '';
+  if (!name.trim()) {
+    if (!label && marks.length !== 2) return null;   // `[text]()`: an address not filled in yet
+    name = state.doc.sliceString(marks[0].to, marks[1].from);
+  }
+  const target = linkDefs(state.doc).get(normLabel(name));
+  return target === undefined ? null : target;
+}
+
 const hide = Decoration.replace({});
 // A mark over nothing is skipped: CodeMirror throws on an empty mark decoration, and one throw
 // switches the whole Rendered plugin off (`[](url)` and `![](pic.png)` have empty text).
@@ -207,6 +239,8 @@ function buildDecorations(view) {
           else decos.push(mark(cls).range(node.from, node.to));
           for (const [a, b] of ranges) hideMark(a, b, shown);
         } else if (n === 'Link' || n === 'Image') {
+          const target = linkTarget(state, node.node);
+          if (target === null) return;   // brackets that lead nowhere stay as typed; what is inside is still styled
           const marks = [];
           for (let c = node.node.firstChild; c; c = c.nextSibling) {
             if (c.name === 'LinkMark' || c.name === 'URL' || c.name === 'LinkTitle' || c.name === 'LinkLabel') marks.push([c.from, c.to, c.name]);
@@ -216,9 +250,7 @@ function buildDecorations(view) {
           if (n === 'Image') {
             // The whole image is one atomic widget, so it is revealed when the cursor is next to it.
             if (!touches(node.from, node.to)) {
-              const url = node.node.getChild('URL');
-              const src = url ? doc.sliceString(url.from, url.to) : '';
-              replace(node.from, node.to, Decoration.replace({ widget: new ImageWidget(src, doc.sliceString(textFrom, textTo)) }));
+              replace(node.from, node.to, Decoration.replace({ widget: new ImageWidget(target, doc.sliceString(textFrom, textTo)) }));
               return false;
             }
             decos.push(mark('lm-em').range(textFrom, textTo));
@@ -401,19 +433,53 @@ const ONE_UNDO = isolateHistory.of('full');
 // those gives `[line\n]()` and `**# Title**`. In Rendered mode a selection that starts at the
 // visible start of a heading or list item includes its hidden marker (see selectHiddenPrefix),
 // so the second case is the usual one there.
+// Whether a line is code (fenced or indented), where `- ` and `# ` are not markers.
+function inCode(state, line) {
+  const parsed = ensureSyntaxTree(state, line.to, 50);
+  if (!parsed) return false;
+  for (let nd = parsed.resolveInner(line.from + /^[ \t]*/.exec(line.text)[0].length, 1); nd; nd = nd.parent) if (nd.name === 'FencedCode' || nd.name === 'CodeBlock') return true;
+  return false;
+}
 const blockPrefix = (text) => /^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)*/.exec(text)[0].length;
 function wrapRange(state, range) {
   let { from, to } = range;
   if (from === to) return { from, to };
   // An end at the start of a line, or part-way into that line's marker, belongs to the line before.
   const last = state.doc.lineAt(to);
-  if (last.from > from && to < last.from + blockPrefix(last.text)) to = last.from - 1;
+  if (last.from > from && !inCode(state, last) && to < last.from + blockPrefix(last.text)) to = last.from - 1;
   else if (to === last.from) to -= 1;
   const first = state.doc.lineAt(from);
-  const prefix = first.from + blockPrefix(first.text);
+  const prefix = first.from + (inCode(state, first) ? 0 : blockPrefix(first.text));
   if (from < prefix) from = Math.min(prefix, to);
   return { from, to };   // may be empty: the selection was only a marker or a line break
 }
+
+// ⌘B and its kind with nothing to wrap put down an empty pair to type into. Left empty and
+// walked away from, the pair is not harmless: `****` on its own line is a rule and `~~~~` opens
+// a code block that swallows the rest of the document. So an empty pair is remembered, and
+// taken out again the moment the cursor leaves it without anything having been typed in it.
+const setEmptyPair = StateEffect.define();
+const emptyPair = StateField.define({
+  create: () => null,
+  update(pair, tr) {
+    if (pair) {
+      const from = tr.changes.mapPos(pair.from, 1), to = tr.changes.mapPos(pair.to, -1);
+      const head = tr.newSelection.main.head;
+      pair = tr.newDoc.sliceString(from, to) === pair.text && tr.newSelection.main.empty && head > from && head < to ? { ...pair, from, to } : null;
+    }
+    for (const ef of tr.effects) if (ef.is(setEmptyPair)) pair = ef.value;
+    return pair;
+  },
+});
+const removeAbandonedPair = EditorState.transactionFilter.of((tr) => {
+  const pair = tr.startState.field(emptyPair, false);
+  if (!pair) return tr;
+  const from = tr.changes.mapPos(pair.from, 1), to = tr.changes.mapPos(pair.to, -1);
+  if (tr.newDoc.sliceString(from, to) !== pair.text) return tr;   // typed into, or taken off again
+  const sel = tr.newSelection.main;
+  if (sel.empty && sel.head > from && sel.head < to) return tr;   // still in it
+  return [tr, { changes: { from, to }, sequential: true }];
+});
 
 function toggleWrap(view, wrap) {
   const { state } = view;
@@ -467,7 +533,11 @@ function toggleWrap(view, wrap) {
       const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
       open = fence + pad; close = pad + fence;
     }
-    return { changes: [{ from, insert: open }, { from: to, insert: close }], range: EditorSelection.range(from + open.length, to + open.length) };
+    return {
+      changes: [{ from, insert: open }, { from: to, insert: close }], range: EditorSelection.range(from + open.length, to + open.length),
+      // In the document after this change. Nothing to wrap: an empty pair with the cursor in it.
+      effects: from === to ? setEmptyPair.of({ from, to: from + open.length + close.length, text: open + close }) : [],
+    };
   });
   view.dispatch(tr, { userEvent: 'input', annotations: ONE_UNDO });
   return true;
@@ -504,13 +574,7 @@ function indentLines(view) {
 function commandLines(state) {
   const lines = new Map();
   for (const l of selectedLines(state)) lines.set(l.from, l);
-  const inCode = (l) => {
-    const parsed = ensureSyntaxTree(state, l.to, 50);
-    if (!parsed) return false;
-    for (let nd = parsed.resolveInner(l.from + /^[ \t]*/.exec(l.text)[0].length, 1); nd; nd = nd.parent) if (nd.name === 'FencedCode' || nd.name === 'CodeBlock') return true;
-    return false;
-  };
-  return [...lines.values()].filter((l) => (lines.size === 1 || l.text.trim() !== '') && !inCode(l)).map((l) => {
+  return [...lines.values()].filter((l) => (lines.size === 1 || l.text.trim() !== '') && !inCode(state, l)).map((l) => {
     const quote = /^(?:[ \t]{0,3}>[ \t]?)*/.exec(l.text)[0].length;
     return { at: l.from + quote, text: l.text.slice(quote), line: l };
   });
@@ -551,6 +615,22 @@ function toggleList(view, kind) {
     else if (kind === 'number') changes.push({ from: it.from, to: it.to, insert: `${counts.get(it.depth)}${it.delim} ` });
     else if (it.is !== kind) changes.push({ from: it.from, to: it.to, insert: kind === 'bullet' ? '- ' : '- [ ] ' });
   }
+  // The numbered items that follow, at the depth of the last line changed, are renumbered to
+  // carry on from it, so adding an item does not leave two 3s and removing one leaves no gap.
+  const lastItem = items[items.length - 1];
+  if (kind === 'number' && lastItem) {
+    const first = items.find((it) => it.depth === lastItem.depth);
+    let n = remove ? numberAbove(first) : counts.get(lastItem.depth);
+    for (let ln = lastItem.line.number + 1; ln <= state.doc.lines && ln < lastItem.line.number + 500; ln++) {
+      const line = state.doc.line(ln), text = line.text.slice(lastItem.quote);
+      if (text.trim() === '') continue;
+      const m = LIST_RE.exec(text), depth = /^[ \t]*/.exec(text)[0].length;
+      if (depth > lastItem.depth) continue;
+      if (depth < lastItem.depth || !m || !/^\d+[.)]$/.test(m[2]) || line.text.length < lastItem.quote) break;
+      const want = `${++n}${m[2].slice(-1)}`, at = line.from + lastItem.quote + m[1].length;
+      if (m[2] !== want) changes.push({ from: at, to: at + m[2].length, insert: want });
+    }
+  }
   const cs = state.changes(changes);
   // Mapped forwards, so a cursor at the start of the line ends up after the new marker.
   view.dispatch({ changes: cs, selection: state.selection.map(cs, 1), userEvent: 'input', annotations: ONE_UNDO });
@@ -562,6 +642,11 @@ function toggleList(view, kind) {
 function setHeading(view, level) {
   const { state } = view;
   const items = commandLines(state).map(({ at, text }) => {
+    // Inside a bullet or checklist item the heading goes after the marker (`- ## item`): nobody
+    // wants a heading that reads "- item". A number is left in the heading's text, because
+    // `1. Introduction` is far more often a numbered title than a list.
+    const bullet = /^[ \t]*[-*+][ \t]+(?:\[[ xX]\][ \t]+)?/.exec(text);
+    if (bullet) { at += bullet[0].length; text = text.slice(bullet[0].length); }
     const m = /^( {0,3})(#{1,6})([ \t]+|$)/.exec(text);
     return { from: at + (m ? m[1].length : 0), to: at + (m ? m[0].length : 0), level: m ? m[2].length : 0 };
   });
@@ -747,6 +832,8 @@ function makeState(text) {
       gutter.of(lineNumbersOn ? lineNumbers() : []),
       selectHiddenPrefix,
       closers,
+      emptyPair,
+      removeAbandonedPair,
       keymap.of([
         { key: 'Enter', run: insertNewline },
         // Ctrl-b / Ctrl-i alongside the menu's ⌘B / ⌘I (listed before defaultKeymap, which binds Ctrl-b to cursor-left on macOS).
@@ -820,10 +907,7 @@ function linkUrlAt(pos) {
   const tree = syntaxTree(view.state);
   let node = tree.resolveInner(pos, 1);
   for (let n = node; n; n = n.parent) {
-    if (n.name === 'Link') {
-      const url = n.getChild('URL');
-      return url ? view.state.doc.sliceString(url.from, url.to) : null;
-    }
+    if (n.name === 'Link') return linkTarget(view.state, n);   // through its definition, for `[text][label]`
     if (n.name === 'Autolink' || n.name === 'URL') return view.state.doc.sliceString(n.from, n.to).replace(/^<|>$/g, '');
   }
   return null;

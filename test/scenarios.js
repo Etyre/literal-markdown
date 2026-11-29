@@ -159,6 +159,37 @@ module.exports = async (t) => {
   await setDoc('1) a\nplain', 0, 10); await menu('number');
   check('an existing number keeps its bracket', await doc(), '1) a\n2. plain');
 
+  // ---- Only real links are drawn as links
+  const linkTexts = async (text) => { await setDoc(text, text.length); await wait(250); return ev(`[...document.querySelectorAll('.cm-content .lm-link')].map((n) => n.textContent).filter(Boolean)`); };
+  const shown = () => ev(`document.querySelector('.cm-content').innerText.replace(/\\n+$/, '')`);
+  check('brackets with no address are not a link', [await linkTexts('a [note] and [1] and [x][y]\n\nend'), (await shown()).split('\n')[0]], [[], 'a [note] and [1] and [x][y]']);
+  check('a link with an address is a link, brackets hidden', [await linkTexts('see [docs](http://x.y) ok\n\nend'), (await shown()).split('\n')[0]], [['docs'], 'see docs ok']);
+  check('a link whose address is still empty is not drawn as one', await linkTexts('see [docs]() ok\n\nend'), []);
+  check('a reference link is a link only when its label is defined', await linkTexts('[one][a] and [two][b] and [a]\n\n[a]: http://x.y\n\nend'), ['one', 'a', 'http://x.y']);
+  check('emphasis inside plain brackets is still styled', [await linkTexts('a [**bold** note]\n\nend'), await ev(`!!document.querySelector('.cm-content .lm-strong')`)], [[], true]);
+  await setDoc('![pic]\n\nend', 11); await wait(250);
+  check('an image with no address is left as text', await ev(`!!document.querySelector('.cm-content .lm-image')`), false);
+
+  // ---- Left over from the reviews
+  await setDoc('```\n- x = 1\n```\n', 4, 11); await wait(250); await typeChar('(');
+  check('a wrap inside a code block goes around exactly what was selected', await doc(), '```\n(- x = 1)\n```\n');
+  await setDoc('- item', 4); await menu('heading-2');
+  check('Heading on a bullet goes after the bullet', await doc(), '- ## item');
+  await menu('heading-2');
+  check('and comes off again', await doc(), '- item');
+  await setDoc('1. Introduction', 4); await menu('heading-2');
+  check('Heading on a numbered title keeps the number in the title', await doc(), '## 1. Introduction');
+  await setDoc('1. a\n2. b\n3. c', 6); await menu('number');
+  check('taking the number off a middle item closes the gap', await doc(), '1. a\nb\n2. c');
+  await setDoc('1. a\nnew\n2. b\n3. c\n\ntext', 6); await menu('number');
+  check('numbering a line in the middle renumbers the items after it', await doc(), '1. a\n2. new\n3. b\n4. c\n\ntext');
+  await setDoc('text\n\n\n\nmore text\n', 6); await menu('strike');
+  check('Strikethrough on an empty line puts down a pair', [await doc(), await sel()], ['text\n\n~~~~\n\nmore text\n', [8, 8]]);
+  await select(0); await wait(100);
+  check('which is taken out again if the cursor leaves it empty', await doc(), 'text\n\n\n\nmore text\n');
+  await setDoc('text\n\n', 6); await menu('bold'); await typeAll('hi'); await select(0); await wait(100);
+  check('and stays once something is typed in it', await doc(), 'text\n\n**hi**');
+
   // ---- Keys the menu owns must not be taken by the editor first
   const swallowed = await ev(`(() => {
     const keys = [['l', 76, true], ['\\\\', 220, true], ['\\\\', 220, false], ['k', 75, false], ['e', 69, false], ['x', 88, true], ['7', 55, true], ['8', 56, true], ['9', 57, true], ['s', 83, false], ['n', 78, false], ['o', 79, false], ['d', 68, false]];

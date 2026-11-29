@@ -97,10 +97,10 @@ To see what the app is holding in state: `cat ~/Library/Application\ Support/lit
 | Save / Save As | ⌘S / ⇧⌘S |
 | Rename the open file | File > Rename…, or right-click it in the sidebar |
 | Bold / Italic | ⌘B / ⌘I |
-| Strikethrough / Inline code | ⇧⌘X / ⌘E |
+| Strikethrough / Inline code | ⇧⌘X / ⌘E. With nothing to wrap, these and ⌘B / ⌘I put down an empty pair to type into, and take it away again if the cursor leaves it empty |
 | Link | ⌘K: selected text becomes the link text and the cursor lands in the parentheses for the address. A selected address goes in the parentheses instead. Inside an existing link it selects the address |
-| Heading 1 to 6 / Body text | ⌥⌘1 … ⌥⌘6 / ⌥⌘0 (the same level again also makes body text) |
-| Numbered list / Bullet list / Checklist | ⇧⌘7 / ⇧⌘8 / ⇧⌘9 on the current line(s); the same one again removes it. Numbers carry on from a numbered item just above and count each indent level separately |
+| Heading 1 to 6 / Body text | ⌥⌘1 … ⌥⌘6 / ⌥⌘0 (the same level again also makes body text). In a quote or a bullet it goes after the `>` or `-`; a leading number stays part of the title |
+| Numbered list / Bullet list / Checklist | ⇧⌘7 / ⇧⌘8 / ⇧⌘9 on the current line(s); the same one again removes it. Numbers carry on from a numbered item just above, count each indent level separately, and the numbered items below are renumbered to follow |
 | Indent / outdent line(s) | Tab / Shift-Tab, or ⌘] / ⌘[ |
 | Wrap the selection | type `(`, `[`, `{`, `<`, `"`, `` ` ``, `*`, `_` or `~` with text selected; the text stays selected, so `*` twice makes bold. Typing the closing character yourself afterwards steps over the one already there, so retyping `"bye"` over a selection gives `"bye"`. An apostrophe is not a wrap character |
 | Find (again to close the panel, or Escape) | ⌘F |
@@ -119,6 +119,8 @@ File > Open… and Open Folder… never replace what is in front of you: the fil
 Under the file tree, in the same left-hand column, is the outline: the headings of the open document, indented by level, with the section the cursor is in highlighted. Click a heading to jump to it. It is read from the same Markdown syntax tree as Rendered mode (so a `#` line inside a code block is not listed) and is rebuilt 150 ms after an edit. Only Markdown files have one. Its `«` button hides it and the **Outline »** button in the top bar brings it back (or ⇧⌘\, or View > Show / Hide Outline); the choice is remembered per window, like the files sidebar's. The two share the column's height equally; hiding one gives the other all of it, and hiding both removes the column.
 
 Spelling is checked by macOS's own spellchecker (it follows the languages in System Settings), in both Rendered and Raw: a misspelled word gets the usual underline, right-click it for suggestions or **Add to Dictionary**, and View > Check Spelling turns it off for every window. Words added to the dictionary are kept by Chromium in the app's data folder.
+
+Square brackets are drawn as a link only when they lead somewhere: `[text](address)`, or `[text]` / `[text][label]` when the document defines that label with a `[label]: address` line. Anything else in brackets (`[TODO]`, `[1]`, a link whose address is still empty) stays as typed, brackets and all. ⌘-click follows a reference link to its definition's address.
 
 In Rendered mode, clicking a checkbox toggles its `[ ]` / `[x]`, Backspace at the start of a heading or quote removes its hidden marker, ⌘B or ⌘I with the cursor anywhere inside bold or italic text removes it, Tab and ⇧⌘8 on a selection leave its blank lines alone, and image paths are resolved relative to the file. An empty heading or quote line keeps its `#` or `>` visible so no line can be secretly structural.
 
@@ -157,6 +159,8 @@ Line endings: a file that uses CRLF throughout is edited as usual and saved back
 
 ## Gotchas learned
 
+- **The Markdown parser calls any `[text]` a Link**, with or without an address, because it never looks up reference definitions. Drawing every Link node as a link hid the brackets of `[TODO]` and `[1]` and underlined them. `linkTarget` in `renderer.js` decides: a `URL` child, or a label that `linkDefs` finds defined in the document.
+- **An empty emphasis pair is live Markdown.** `****` alone on a line is a rule and `~~~~` opens a code block to the end of the file. The `emptyPair` field remembers a pair that ⌘B, ⌘I, ⇧⌘X or ⌘E put down with nothing in it, and a transaction filter deletes it when the cursor leaves.
 - **Typing over a selection must be done on the document, not left to the browser.** Left alone, Chrome edits the page and CodeMirror reads the result back. When the selection ended at a line whose marker is a widget (a bullet, a hidden `#`), the marker was lost and the widget's own text, the `•` glyph, was written into the file. The `beforeinput` handler in `renderer.js` (`typeOverSelection`) now makes the replacement itself. Composition input (accents, CJK) cannot be taken over this way and still goes through the browser.
 - **`document.execCommand('insertText')` does not fire `beforeinput` in Chrome**, so a test that types with it skips the handler above and passes or fails for the wrong reason. Tests type with `webContents.sendInputEvent({ type: 'char', … })`, which does.
 - **CodeMirror's history joins a command to whatever is typed in the next half second**, so one ⌘Z removed both the link and the first letter typed into it. Every formatting command carries `isolateHistory.of('full')` (`ONE_UNDO`).
