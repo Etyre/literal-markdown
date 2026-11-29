@@ -6,7 +6,8 @@
 const { app, dialog, shell, Menu } = require('electron');
 const fs = require('fs'), os = require('os'), path = require('path');
 
-const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'literal-test-'));
+// LITERAL_KEEP=/some/dir uses that folder and leaves it behind, for a check made after the app has gone (test/quit-check.js).
+const tmp = process.env.LITERAL_KEEP || fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'literal-test-'));
 const userData = path.join(tmp, 'user-data'), files = path.join(tmp, 'files');
 fs.mkdirSync(files);
 fs.mkdirSync(userData);
@@ -16,7 +17,10 @@ app.setPath('userData', userData);
 // main.js keeps a window hidden when it sees --screenshot, and quits 1.5 s later: we want the
 // first and not the second.
 process.argv.push(`--screenshot=${path.join(tmp, 'shot.png')}`);
-app.quit = () => {};
+// (Unless a scenario asks to quit for real: see t.quitForReal.)
+const realQuit = app.quit.bind(app);
+let quitAllowed = false;
+app.quit = () => { if (quitAllowed) realQuit(); };
 // Nothing may put a dialog on the screen: a modal one would hang the run.
 const answers = { save: null, message: 1 };
 dialog.showSaveDialog = async () => (answers.save ? { canceled: false, filePath: answers.save } : { canceled: true });
@@ -55,6 +59,7 @@ app.on('browser-window-created', (_e, win) => {
     let failed = 0, passed = 0;
     const t = {
       win, ev, wait, fs, path, files, userData, answers, handedToOS,
+      quitForReal: () => { quitAllowed = true; realQuit(); },
       doc: () => ev('literalView.state.doc.toString()'),
       setDoc: (text, anchor = 0, head = anchor) => ev(`(() => { const v = literalView; v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: ${JSON.stringify(text)} }, selection: { anchor: ${anchor}, head: ${head} } }); })()`),
       typeLine: (line, text) => ev(`(() => { const v = literalView, l = v.state.doc.line(${line}); v.dispatch({ changes: { from: l.from, to: l.to, insert: ${JSON.stringify(text)} }, userEvent: 'input.type' }); })()`),
@@ -104,7 +109,7 @@ app.on('browser-window-created', (_e, win) => {
     catch (e) { problems.push(`scenario stopped: ${e.stack}`); }
     for (const p of problems) console.log(`FAIL  ${p}`);
     console.log(`${passed} passed, ${failed + problems.length} failed`);
-    fs.rmSync(tmp, { recursive: true, force: true });
+    if (!process.env.LITERAL_KEEP) fs.rmSync(tmp, { recursive: true, force: true });
     app.exit(failed + problems.length ? 1 : 0);
   });
 });

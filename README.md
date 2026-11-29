@@ -35,6 +35,7 @@ The Find panel (⌘F) is the only text input besides the document itself. Its se
 | `test/harness.js` | End-to-end test driver: runs the real app hidden, with its own data folder, and gives the checks helpers to type, use the menu, open files and read the result. |
 | `test/scenarios.js` | The end-to-end checks, one block per bug that has been fixed. Add to it with every fix. |
 | `test/focused.js` | The checks that need a visible window in front: every menu shortcut, real typing, mouse clicks, ⌘-click. Run by `npm run test:focused`. |
+| `test/quit-check.js`, `test/quit-scenario.js` | Opens three windows, one unsaved, quits for real, and checks the saved state still lists all three and the recent list. |
 | `test/merge-fuzz.mjs` | 40,000 random three-way merges and conflict rewrites against `src/merge.js`. |
 | `package.json` | Scripts (`build`, `start`, `test`, `package`, `install-app`), electron-builder config (app id, product name, Markdown file associations), dependencies. |
 | `package-lock.json` | Locked dependency versions. |
@@ -96,7 +97,7 @@ To see what the app is holding in state: `cat ~/Library/Application\ Support/lit
 | New window | ⌘N |
 | Open file / Open folder, in a window of its own | ⌘O / ⇧⌘O |
 | Change this window's folder | Open… button at the top of the sidebar |
-| Open Recent | File menu; files and folders opened before, kept by macOS |
+| Open Recent | File menu; the last 20 files and folders opened, kept in `state.json` |
 | Open a sidebar file in a new window | ⌘-click it |
 | Save / Save As | ⌘S / ⇧⌘S |
 | Rename the open file | File > Rename…, or right-click it in the sidebar |
@@ -167,6 +168,7 @@ Line endings: a file that uses CRLF throughout is edited as usual and saved back
 
 ## Gotchas learned
 
+- **Windows and Open Recent were both lost across the reinstall of 2026-11-29, and the cause was not found.** Several windows were open; the state file the old copy wrote as it quit listed one, and macOS's recent-documents list for the app came back with one entry. Quitting three windows with the current code keeps all three, by ⌘Q-style quit, by an outside quit request (`tell application … to quit`), and past an unsaved window; the copy that lost them was an older build that can no longer be inspected. What was changed in response: a quit now writes only the window list taken when it began (`quitStates` in `main.js`), so nothing written while windows are closing can replace it; Open Recent is kept in `state.json` instead of relying on macOS; and `test/quit-check.js` quits for real and checks both. If it happens again, copy `state.json` before and after quitting to see which side loses the list.
 - **A rule in `styles.css` that sets padding on a line class loses to the editor theme's `.cm-line { padding: 0 }`** unless its selector is longer. `.lm-quote`'s padding had never applied: quoted text sat directly on its bar. The quote rule is written `.cm-editor .cm-content .lm-quote`.
 - **The Markdown parser calls any `[text]` a Link**, with or without an address, because it never looks up reference definitions. Drawing every Link node as a link hid the brackets of `[TODO]` and `[1]` and underlined them. `linkTarget` in `renderer.js` decides: a `URL` child that comes after the closing bracket (a bare address inside the brackets is also a `URL` child, and counting it hid the whole text), or a label that `linkDefs` finds among the tree's `LinkReference` nodes. A regex over the text was tried for the definitions and was wrong both ways: it took `[TODO]: fix this` for one and missed definitions inside quotes.
 - **An empty emphasis pair is live Markdown.** `****` alone on a line is a rule and `~~~~` opens a code block to the end of the file. The `emptyPair` field remembers a pair that ⌘B, ⌘I, ⇧⌘X or ⌘E put down with nothing in it, and a transaction filter deletes it when the cursor leaves.

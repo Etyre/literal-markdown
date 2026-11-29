@@ -38,17 +38,42 @@ function loadState() {
   return st;
 }
 let persistTimer = null;
+// The windows as they were when a quit began. A quit closes windows one at a time, and an
+// unsaved one stops to ask; while it waits, the others go on closing. Anything saved in that
+// stretch would list only the windows still open, so until the quit finishes or is called off
+// this list is the only one written. (Without it, quitting with one unsaved window reopened
+// just that window next time.)
+let quitStates = null;
 function persist() {
-  if (quitting) return;
+  if (quitting || quitStates) return;
   clearTimeout(persistTimer);
   persistTimer = setTimeout(persistNow, 200);
 }
-function persistNow() {
+function persistNow(states) {
   clearTimeout(persistTimer);
+  const list = states || [...windows.values()].map((r) => r.state);
   // Never write an empty window list: the last window's state is what the next launch restores.
-  if (!windows.size) return;
-  const st = { raw: globalRaw, spell: globalSpell, lineNumbers: globalLineNumbers, windows: [...windows.values()].map((r) => r.state) };
+  if (!list.length) return;
+  const st = { raw: globalRaw, spell: globalSpell, lineNumbers: globalLineNumbers, recent, windows: list };
   try { fs.writeFileSync(statePath(), JSON.stringify(st)); } catch {}
+}
+// The quit was called off (Cancel, or a save that failed): what is open now is the truth again.
+function endQuit() {
+  if (!quitStates) return;
+  quitStates = null;
+  persist();
+}
+
+// File > Open Recent. Kept here and in state.json, not left to macOS: its own list for the app
+// came back with a single entry after a reinstall (2026-11-29). macOS is still told, for the
+// Dock menu.
+let recent = [];   // files and folders, newest first
+function noteRecent(p) {
+  if (!p || recent[0] === p) return;
+  recent = [p, ...recent.filter((x) => x !== p)].slice(0, 20);
+  app.addRecentDocument(p);
+  buildMenu();
+  persist();
 }
 
 // ---------- windows ----------
@@ -124,7 +149,7 @@ function createWindow(initial = {}) {
 
   win.on('close', (e) => {
     // Closing the last window quits the app; snapshot it while it still counts.
-    if (!quitting && windows.size === 1) persistNow();
+    if (!quitting && !quitStates && windows.size === 1) persistNow();
     if (!rec.dirty) return;
     e.preventDefault();
     const wasQuitting = quitting;
@@ -145,7 +170,7 @@ function createWindow(initial = {}) {
       rec.dirty = false;
       win.destroy();
       if (wasQuitting) app.quit();
-    }
+    } else endQuit();
   });
   win.on('closed', () => {
     stopWatching(rec);
@@ -171,7 +196,7 @@ function openPath(file) {
     return focused;
   }
   // A folder opens as a sidebar with no document, the same as Open Folder….
-  if (isDir) app.addRecentDocument(file);
+  if (isDir) noteRecent(file);
   return createWindow(isDir ? { folder: file } : { file });
 }
 
@@ -213,8 +238,15 @@ function buildMenu() {
         { label: 'New Window', accelerator: 'CmdOrCtrl+N', click: () => newWindow() },
         { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: () => openDialog(false) },
         { label: 'Open Folder…', accelerator: 'Shift+CmdOrCtrl+O', click: () => openDialog(true) },
-        // macOS keeps this list itself; files and folders are added as they are opened.
-        { role: 'recentDocuments', submenu: [{ type: 'separator' }, { role: 'clearRecentDocuments' }] },
+        {
+          label: 'Open Recent',
+          submenu: [
+            // The folder is in the label because many files here share a name (README.md).
+            ...recent.filter((p) => fs.existsSync(p)).map((p) => ({ label: `${path.basename(p)}  —  ${path.basename(path.dirname(p))}`, toolTip: p, click: () => openPath(p) })),
+            { type: 'separator' },
+            { label: 'Clear Menu', enabled: recent.length > 0, click: () => { recent = []; app.clearRecentDocuments(); buildMenu(); persist(); } },
+          ],
+        },
         { type: 'separator' },
         { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => send('save') },
         { label: 'Save As…', accelerator: 'Shift+CmdOrCtrl+S', click: () => send('save-as') },
@@ -362,7 +394,7 @@ ipcMain.handle('set-state', (e, patch) => {
   if (raw !== undefined) globalRaw = !!raw;
   const rec = recOf(e.sender);
   if (rec) Object.assign(rec.state, rest);
-  if (rest.file) app.addRecentDocument(rest.file);   // File > Open Recent
+  if (rest.file) noteRecent(rest.file);   // File > Open Recent
   persist();
 });
 ipcMain.handle('set-dirty', (e, isDirty, file) => {
@@ -380,7 +412,7 @@ ipcMain.on('saved', (e) => {
   win.destroy();
   if (rec.quitAfterClose) app.quit();
 });
-ipcMain.on('save-cancelled', (e) => { const rec = recOf(e.sender); if (rec) { rec.closeAfterSave = false; rec.quitAfterClose = false; } });
+ipcMain.on('save-cancelled', (e) => { const rec = recOf(e.sender); if (rec) { rec.closeAfterSave = false; rec.quitAfterClose = false; } endQuit(); });
 ipcMain.handle('reveal', (_e, file) => { if (file) shell.showItemInFolder(file); });
 // Rename a file or folder in place. Returns null on success, otherwise a message for the
 // status bar. Every window is told, so one that has the file open (or a file inside the
@@ -448,6 +480,7 @@ app.whenReady().then(() => {
   globalRaw = !!st.raw;
   globalSpell = st.spell !== false;
   globalLineNumbers = !!st.lineNumbers;
+  recent = Array.isArray(st.recent) ? st.recent.filter((p) => typeof p === 'string') : [];
   buildMenu();   // after the state, so the Check Spelling checkbox shows the saved choice
   const arg = process.argv.slice(app.isPackaged ? 1 : 2).find((a) => !a.startsWith('-'));
   if (arg) pendingOpenPaths.push(path.resolve(arg));
@@ -463,5 +496,11 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (!windows.size) createWindow(loadState().windows[0] || {}); });
 });
 
-app.on('before-quit', () => { persistNow(); quitting = true; });
+app.on('before-quit', () => {
+  // Fires again when a quit resumes after a Save prompt; the list from the first time is kept
+  // (and rewritten, since a Save As in between changes a window's file).
+  if (!quitStates) quitStates = [...windows.values()].map((r) => r.state);
+  persistNow(quitStates);
+  quitting = true;
+});
 app.on('window-all-closed', () => { app.quit(); });
