@@ -219,6 +219,23 @@ module.exports = async (t) => {
   await setDoc('text\n\n', 6); await menu('bold'); await typeAll('hi'); await select(0); await wait(100);
   check('and stays once something is typed in it', await doc(), 'text\n\n**hi**');
 
+  // ---- Block quotes
+  const quoteLines = async (text, cursor) => { await setDoc(text, cursor === undefined ? text.length : cursor); await wait(250); return ev(`[...document.querySelectorAll('.cm-content .cm-line')].map((l) => [l.classList.contains('lm-quote') ? Number(l.style.getPropertyValue('--qd')) : 0, l.innerText.replace(/\\n$/, '')])`); };
+  check('a quote of two paragraphs joined by a bare > is one quote, and the > is not shown',
+    await quoteLines('> First paragraph.\n>\n> Second paragraph.\n\nafter'),
+    [[1, 'First paragraph.'], [1, ''], [1, 'Second paragraph.'], [0, ''], [0, 'after']]);
+  check('the bare > shows while the cursor is on its line', (await quoteLines('> First paragraph.\n>\n> Second paragraph.\n\nafter', 20))[1], [1, '>']);
+  check('a nested quote is drawn two levels deep, written >> or > >',
+    await quoteLines('> outer\n>> nested\n> > spaced\n\nafter'),
+    [[1, 'outer'], [2, 'nested'], [2, 'spaced'], [0, ''], [0, 'after']]);
+  check('formatting works inside a quote', [
+    await quoteLines('> *quoted in italics* and [a link](http://x.y)\n> - item\n\nafter'),
+    await ev(`!!document.querySelector('.cm-content .lm-quote .lm-em') && !!document.querySelector('.cm-content .lm-quote .lm-link') && !!document.querySelector('.cm-content .lm-quote .lm-bullet')`),
+  ], [[[1, 'quoted in italics and a link'], [1, '\u2022item'], [0, ''], [0, 'after']], true]);
+  check('a quote ends at a blank line', (await quoteLines('> quote\n\nnormal\n\nend'))[2], [0, 'normal']);
+  await quoteLines('> quote\n\nend');
+  check('the text of a quote is clear of its bar', await ev(`parseFloat(getComputedStyle(document.querySelector('.cm-content .lm-quote')).paddingLeft) >= 12`), true);
+
   // ---- Keys the menu owns must not be taken by the editor first
   const swallowed = await ev(`(() => {
     const keys = [['l', 76, true], ['\\\\', 220, true], ['\\\\', 220, false], ['k', 75, false], ['e', 69, false], ['x', 88, true], ['7', 55, true], ['8', 56, true], ['9', 57, true], ['s', 83, false], ['n', 78, false], ['o', 79, false], ['d', 68, false]];

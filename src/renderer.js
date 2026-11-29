@@ -18,6 +18,7 @@ const api = window.literal;
 const INDENT = '  ';
 // Widths of the pieces that stand in front of a list item's text, in em of the line's font.
 // Wrapped lines of the item are indented by their sum, so the text never sits left of its bullet.
+const QUOTE_PX = 15;     // width of one quote level: its bar and the gap after it (the same number is in .lm-quote)
 const INDENT_EM = 1.6;   // one two-space indent level (also sets --indent in the stylesheet)
 const BULLET_EM = 1.5;   // bullet plus the space after it
 const CHECK_EM = 1.4;    // checkbox plus the space after it
@@ -188,6 +189,7 @@ const lineCls = (cls) => Decoration.line({ class: cls });
 function buildDecorations(view) {
   const { state } = view;
   const doc = state.doc;
+  const quoteDepth = new Map();   // line start -> how many quotes deep
   const decos = [];   // all decorations
   decos.push = (...items) => Array.prototype.push.apply(decos, items.filter(Boolean));   // skipped marks arrive as null
   const atomic = [];  // replaced ranges the cursor should skip over
@@ -312,15 +314,21 @@ function buildDecorations(view) {
             replace(marker.from, spaceAfter(marker.to), Decoration.replace({ widget: new TaskWidget(checked) }));
             prefix += CHECK_EM;
           }
-          let quoted = false;
-          for (let a = item; a; a = a.parent) if (a.name === 'Blockquote') quoted = true;
-          const base = quoted ? 0.8 : 0;   // matches .lm-quote padding-left
-          decos.push(Decoration.line({ attributes: { style: `padding-left:${(base + prefix).toFixed(2)}em;text-indent:-${prefix.toFixed(2)}em` } }).range(line.from));
+          let quotes = 0;
+          for (let a = item; a; a = a.parent) if (a.name === 'Blockquote') quotes++;
+          // The quote bars take QUOTE_PX each (see .lm-quote); this padding replaces the one that rule sets.
+          decos.push(Decoration.line({ attributes: { style: `padding-left:calc(${quotes * QUOTE_PX}px + ${prefix.toFixed(2)}em);text-indent:-${prefix.toFixed(2)}em` } }).range(line.from));
         } else if (n === 'Blockquote') {
-          linesOf(node.from, node.to, 'lm-quote');
+          // How deep in quotes each line is: a quote inside a quote draws two bars.
+          let depth = 0;
+          for (let a = node.node; a; a = a.parent) if (a.name === 'Blockquote') depth++;
+          for (let p = node.from; p <= node.to;) { const l = doc.lineAt(p); quoteDepth.set(l.from, Math.max(depth, quoteDepth.get(l.from) || 0)); p = l.to + 1; }
         } else if (n === 'QuoteMark') {
-          // An empty quote line keeps its > visible, for the same reason as an empty heading.
-          hideWithSpace(node.from, node.to, restOfLine(node.to).trim() === '');
+          // The bare > that joins two paragraphs of one quote is hidden like any other; the bar
+          // down the side shows the line is part of the quote. It shows while the cursor is on
+          // the line, so it is clear what Backspace there will remove.
+          const bare = /^[> \t]*$/.test(doc.lineAt(node.from).text);
+          hideWithSpace(node.from, node.to, bare && lineTouched(node.from));
         } else if (n === 'FencedCode' || n === 'CodeBlock') {
           linesOf(node.from, node.to, 'lm-codeblock');
           if (n === 'FencedCode') {
@@ -354,6 +362,7 @@ function buildDecorations(view) {
       },
     });
   }
+  for (const [from, depth] of quoteDepth) decos.push(Decoration.line({ class: 'lm-quote', attributes: { style: `--qd:${depth}` } }).range(from));
   return { decorations: Decoration.set(decos, true), atomic: Decoration.set(atomic, true) };
 }
 
