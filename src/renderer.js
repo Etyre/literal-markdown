@@ -3,7 +3,7 @@
 // line in the file is a line on screen. Blank lines, whitespace-only lines and
 // indentation are always visible, and saving writes the text back byte for byte.
 
-import { EditorState, EditorSelection, Compartment, Transaction } from '@codemirror/state';
+import { EditorState, EditorSelection, Compartment, Transaction, StateField, StateEffect, MapMode } from '@codemirror/state';
 import {
   EditorView, keymap, Decoration, ViewPlugin, WidgetType,
   drawSelection, dropCursor, highlightActiveLine, highlightTrailingWhitespace, lineNumbers,
@@ -401,14 +401,18 @@ const ONE_UNDO = isolateHistory.of('full');
 // those gives `[line\n]()` and `**# Title**`. In Rendered mode a selection that starts at the
 // visible start of a heading or list item includes its hidden marker (see selectHiddenPrefix),
 // so the second case is the usual one there.
+const blockPrefix = (text) => /^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)*/.exec(text)[0].length;
 function wrapRange(state, range) {
   let { from, to } = range;
   if (from === to) return { from, to };
-  if (to === state.doc.lineAt(to).from) to -= 1;
+  // An end at the start of a line, or part-way into that line's marker, belongs to the line before.
+  const last = state.doc.lineAt(to);
+  if (last.from > from && to < last.from + blockPrefix(last.text)) to = last.from - 1;
+  else if (to === last.from) to -= 1;
   const first = state.doc.lineAt(from);
-  const prefix = first.from + /^[ \t]*(?:(?:#{1,6}|>)[ \t]+|(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)*/.exec(first.text)[0].length;
-  if (from < prefix && prefix <= to) from = prefix;
-  return { from, to };
+  const prefix = first.from + blockPrefix(first.text);
+  if (from < prefix) from = Math.min(prefix, to);
+  return { from, to };   // may be empty: the selection was only a marker or a line break
 }
 
 function toggleWrap(view, wrap) {
@@ -417,6 +421,7 @@ function toggleWrap(view, wrap) {
   const [type, markName] = { '**': ['StrongEmphasis', 'EmphasisMark'], '_': ['Emphasis', 'EmphasisMark'], '~~': ['Strikethrough', 'StrikethroughMark'], '`': ['InlineCode', 'CodeMark'] }[wrap];
   const tr = state.changeByRange((range) => {
     let { from, to } = wrapRange(state, range);
+    if (!range.empty && from === to) return { range };   // only a marker or a line break was selected
     // Already inside text of this kind (bold, italic, struck, code), anywhere in it: take that pair of markers off.
     const parsed = ensureSyntaxTree(state, to, 100) || syntaxTree(state);
     for (const side of [1, -1]) {
@@ -458,7 +463,9 @@ function toggleWrap(view, wrap) {
     let open = wrap, close = wrap;
     if (wrap === '`' && text.includes('`')) {
       const fence = '`'.repeat(Math.max(...text.match(/`+/g).map((run) => run.length)) + 1);
-      open = fence + (text.startsWith('`') ? ' ' : ''); close = (text.endsWith('`') ? ' ' : '') + fence;
+      // Padded on both sides or neither: Markdown only strips the spaces when there is a pair.
+      const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
+      open = fence + pad; close = pad + fence;
     }
     return { changes: [{ from, insert: open }, { from: to, insert: close }], range: EditorSelection.range(from + open.length, to + open.length) };
   });
@@ -505,30 +512,43 @@ function commandLines(state) {
   };
   return [...lines.values()].filter((l) => (lines.size === 1 || l.text.trim() !== '') && !inCode(l)).map((l) => {
     const quote = /^(?:[ \t]{0,3}>[ \t]?)*/.exec(l.text)[0].length;
-    return { at: l.from + quote, text: l.text.slice(quote) };
+    return { at: l.from + quote, text: l.text.slice(quote), line: l };
   });
 }
 
 // Bullet, numbered and check lists (Format menu). If every selected line already is that kind
 // of item the marker comes off; otherwise every line that is not becomes one, whatever it was
-// before. Items that already are keep their marker as written (a ticked box stays ticked).
-// Numbers count separately at each depth of indentation.
+// before. Bullets and boxes that are already there are kept as written (a ticked box stays
+// ticked). Numbers count separately at each depth of indentation and carry on from a numbered
+// item just above the selection; an item that already has a number keeps its `.` or `)`.
 function toggleList(view, kind) {
   const { state } = view;
-  const items = commandLines(state).map(({ at, text }) => {
+  const items = commandLines(state).map(({ at, text, line }) => {
     const m = LIST_RE.exec(text);   // indent, marker, space, task box
     const is = !m ? null : m[4] ? 'task' : /\d/.test(m[2]) ? 'number' : 'bullet';
     const indent = m ? m[1] : /^[ \t]*/.exec(text)[0];
-    return { from: at + indent.length, to: at + (m ? m[1].length + m[2].length + m[3].length + (m[4] || '').length : indent.length), is, depth: indent.length };
+    return { from: at + indent.length, to: at + (m ? m[1].length + m[2].length + m[3].length + (m[4] || '').length : indent.length), is, depth: indent.length, quote: at - line.from, line, delim: is === 'number' ? m[2].slice(-1) : '.' };
   });
   const remove = items.every((it) => it.is === kind);
+  // The number of the nearest item above `it` at its own depth, looking past blank lines and
+  // deeper (nested) lines only.
+  const numberAbove = (it) => {
+    for (let n = it.line.number - 1; n >= 1 && n > it.line.number - 200; n--) {
+      const text = state.doc.line(n).text.slice(it.quote);
+      if (text.trim() === '') continue;
+      const m = LIST_RE.exec(text), depth = /^[ \t]*/.exec(text)[0].length;
+      if (depth > it.depth) continue;
+      return m && depth === it.depth && /^\d+[.)]$/.test(m[2]) ? parseInt(m[2], 10) : 0;
+    }
+    return 0;
+  };
   const counts = new Map();
   const changes = [];
   for (const it of items) {
     for (const d of [...counts.keys()]) if (d > it.depth) counts.delete(d);
-    counts.set(it.depth, (counts.get(it.depth) || 0) + 1);
+    counts.set(it.depth, (counts.has(it.depth) ? counts.get(it.depth) : numberAbove(it)) + 1);
     if (remove) changes.push({ from: it.from, to: it.to });
-    else if (kind === 'number') changes.push({ from: it.from, to: it.to, insert: `${counts.get(it.depth)}. ` });
+    else if (kind === 'number') changes.push({ from: it.from, to: it.to, insert: `${counts.get(it.depth)}${it.delim} ` });
     else if (it.is !== kind) changes.push({ from: it.from, to: it.to, insert: kind === 'bullet' ? '- ' : '- [ ] ' });
   }
   const cs = state.changes(changes);
@@ -555,13 +575,20 @@ function setHeading(view, level) {
 // ready for the address. A selected address goes in the parentheses instead and the cursor
 // lands in the brackets, as it does with nothing selected. Inside a link or image that already
 // exists its address is selected for editing; a new link is never started inside one.
+// A bare www. address in a link would be read as a file next to this one.
+const withScheme = (url) => (/^www\./i.test(url) ? `https://${url}` : url);
 function insertLink(view) {
   const { state } = view;
   const parsed = ensureSyntaxTree(state, state.selection.main.to, 100) || syntaxTree(state);
   const tr = state.changeByRange((range) => {
     const { from, to } = wrapRange(state, range);
+    if (!range.empty && from === to) return { range };   // only a marker or a line break was selected
     for (const side of [1, -1]) {
       for (let nd = parsed.resolveInner(from, side); nd; nd = nd.parent) {
+        // A bare address in the text (not one inside a link) becomes the link's address.
+        if (nd.name === 'URL' && !/^(Link|Image|Autolink)$/.test(nd.parent ? nd.parent.name : '') && nd.from <= from && nd.to >= to) {
+          return { changes: { from: nd.from, to: nd.to, insert: `[](${withScheme(state.doc.sliceString(nd.from, nd.to))})` }, range: EditorSelection.cursor(nd.from + 1) };
+        }
         // Strictly inside: a cursor right after one link is the place to start the next.
         if (!/^(Link|Image|Autolink)$/.test(nd.name) || nd.from >= from || nd.to <= to) continue;
         const url = nd.getChild('URL');
@@ -573,9 +600,7 @@ function insertLink(view) {
     }
     const text = state.doc.sliceString(from, to);
     if (/^(https?:\/\/|mailto:|www\.)\S+$/i.test(text)) {
-      // A bare www. address would be read as a file next to this one.
-      const url = /^www\./i.test(text) ? `https://${text}` : text;
-      return { changes: { from, to, insert: `[](${url})` }, range: EditorSelection.cursor(from + 1) };
+      return { changes: { from, to, insert: `[](${withScheme(text)})` }, range: EditorSelection.cursor(from + 1) };
     }
     return {
       changes: [{ from, insert: '[' }, { from: to, insert: ']()' }],
@@ -595,18 +620,47 @@ function insertLink(view) {
 // An opening character wraps the selection instead of replacing it. The text stays selected,
 // so a second * makes bold and a ( after a [ nests. With nothing selected nothing here applies:
 // the character is typed as usual and no closing half is ever added on its own.
-const SURROUND = { '(': ')', '[': ']', '{': '}', '<': '>', '"': '"', "'": "'", '`': '`', '*': '*', '_': '_', '~': '~', '“': '”', '‘': '’' };
+// No apostrophe: over a selected word it is far more often the start of 'tis or '90s than a quote.
+const SURROUND = { '(': ')', '[': ']', '{': '}', '<': '>', '"': '"', '`': '`', '*': '*', '_': '_', '~': '~', '“': '”' };
+// Where the closing halves added by a wrap are, so that typing the closer by hand afterwards
+// (select a word, type "bye") steps over the one already there instead of doubling it. A
+// position is forgotten when its character is deleted or the cursor is moved away from it.
+const addCloser = StateEffect.define();
+const closers = StateField.define({
+  create: () => [],
+  update(value, tr) {
+    if (tr.docChanged) value = value.map((p) => tr.changes.mapPos(p, 1, MapMode.TrackDel)).filter((p) => p !== null);
+    for (const ef of tr.effects) if (ef.is(addCloser)) value = [...value, ef.value];
+    if (tr.selection && value.length) {
+      // Keep only the run of closers that starts right at the cursor: `"])` after `(["x`.
+      let next = tr.newSelection.main.head;
+      value = [...value].sort((a, b) => a - b).filter((p) => (p === next ? (next++, true) : false));
+    }
+    return value;
+  },
+});
 function typeOverSelection(v, text) {
   const { state } = v;
   const close = SURROUND[text];
-  if (!close) { v.dispatch(state.replaceSelection(text), { userEvent: 'input.type', scrollIntoView: true }); return; }
+  const inner = close && wrapRange(state, state.selection.main);
+  // Nothing to go around (the selection was only a marker or a line break): a plain replacement.
+  if (!close || inner.from === inner.to) { v.dispatch(state.replaceSelection(text), { userEvent: 'input.type', scrollIntoView: true }); return; }
+  const added = [];
   v.dispatch(state.changeByRange((r) => {
     const { from, to } = wrapRange(state, r);
+    added.push(addCloser.of(to + 1));   // where the closer is once the opener is in front of it
     return {
       changes: [{ from, insert: text }, { from: to, insert: close }],
       range: r.anchor <= r.head ? EditorSelection.range(from + 1, to + 1) : EditorSelection.range(to + 1, from + 1),
     };
-  }), { userEvent: 'input.type', scrollIntoView: true, annotations: ONE_UNDO });
+  }), { effects: added, userEvent: 'input.type', scrollIntoView: true, annotations: ONE_UNDO });
+}
+// The closer typed by hand just before one a wrap put there: move over it.
+function typeThroughCloser(v, text) {
+  const head = v.state.selection.main.head;
+  if (!v.state.field(closers).includes(head) || v.state.doc.sliceString(head, head + 1) !== text) return false;
+  v.dispatch({ selection: { anchor: head + 1 }, scrollIntoView: true });
+  return true;
 }
 
 // =====================================================================
@@ -692,6 +746,7 @@ function makeState(text) {
       spell.of(spellAttrs(spellOn)),
       gutter.of(lineNumbersOn ? lineNumbers() : []),
       selectHiddenPrefix,
+      closers,
       keymap.of([
         { key: 'Enter', run: insertNewline },
         // Ctrl-b / Ctrl-i alongside the menu's ⌘B / ⌘I (listed before defaultKeymap, which binds Ctrl-b to cursor-left on macOS).
@@ -723,9 +778,11 @@ function makeState(text) {
         // See typeOverSelection. Composition (accents, CJK input) is left to the browser: it
         // cannot be taken over part-way.
         beforeinput(e, v) {
-          if (e.inputType !== 'insertText' || !e.data || e.isComposing || v.composing || v.state.selection.main.empty) return false;
+          if (e.inputType !== 'insertText' || !e.data || e.isComposing || v.composing) return false;
+          if (v.state.selection.main.empty) {
+            if (!typeThroughCloser(v, e.data)) return false;
+          } else typeOverSelection(v, e.data);
           e.preventDefault();
-          typeOverSelection(v, e.data);
           return true;
         },
         click(e) {

@@ -130,6 +130,35 @@ module.exports = async (t) => {
   await setDoc('see docs here', 4, 8); await menu('link'); await typeChar2('u'); await menu('undo');
   check('one Undo after a command and typing removes only the typing', await doc(), 'see [docs]() here');
 
+  // ---- Second review
+  const typeAll = async (str) => { for (const ch of str) await typeChar2(ch); };
+  await setDoc('say hello now', 4, 9); await typeAll('"bye"');
+  check('retyping a quoted phrase over a selection does not double the closing quote', await doc(), 'say "bye" now');
+  await setDoc('x = y', 4, 5); await typeAll('(a+b)'); await typeAll('!');
+  check('nor the closing bracket, and typing carries on after it', await doc(), 'x = (a+b)!');
+  await setDoc('it was good', 7, 11); await typeAll("'tis");
+  check('an apostrophe over a selection is just typed', await doc(), "it was 'tis");
+  await setDoc('- item', 0, 2); await wait(200); await typeChar('(');
+  check('( over a selection that is only a marker replaces it', await doc(), '(item');
+  await setDoc('abc\ndef', 3, 4); await menu('bold');
+  check('Bold on a selection that is only a line break does nothing', await doc(), 'abc\ndef');
+  await setDoc('>quote', 0, 6); await menu('bold');
+  check('Bold on a quote written without a space stays inside the >', await doc(), '>**quote**');
+  await ev(`document.getElementById('mode-raw').click()`);
+  await setDoc('one\n- two', 0, 5); await typeChar('(');
+  check('a wrap whose selection ends inside the next line\'s marker stops at the line end', await doc(), '(one)\n- two');
+  await ev(`document.getElementById('mode-rendered').click()`);
+  await setDoc('a`', 0, 2); await menu('code');
+  check('Inline Code pads both sides when one end is a backtick', await doc(), '`` a` ``');
+  await setDoc('see http://example.com now', 12); await wait(200); await menu('link');
+  check('Link inside a bare address makes that address the link', [await doc(), await sel()], ['see [](http://example.com) now', [5, 5]]);
+  await setDoc('1. a\n2. b\n3. c\nplain', 5, 20); await menu('number');
+  check('Numbered List carries on from the item above the selection', await doc(), '1. a\n2. b\n3. c\n4. plain');
+  await setDoc('1) a\n2) b\nplain', 12); await menu('number');
+  check('a single new item continues the count', await doc(), '1) a\n2) b\n3. plain');
+  await setDoc('1) a\nplain', 0, 10); await menu('number');
+  check('an existing number keeps its bracket', await doc(), '1) a\n2. plain');
+
   // ---- Keys the menu owns must not be taken by the editor first
   const swallowed = await ev(`(() => {
     const keys = [['l', 76, true], ['\\\\', 220, true], ['\\\\', 220, false], ['k', 75, false], ['e', 69, false], ['x', 88, true], ['7', 55, true], ['8', 56, true], ['9', 57, true], ['s', 83, false], ['n', 78, false], ['o', 79, false], ['d', 68, false]];

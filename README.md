@@ -100,9 +100,9 @@ To see what the app is holding in state: `cat ~/Library/Application\ Support/lit
 | Strikethrough / Inline code | ⇧⌘X / ⌘E |
 | Link | ⌘K: selected text becomes the link text and the cursor lands in the parentheses for the address. A selected address goes in the parentheses instead. Inside an existing link it selects the address |
 | Heading 1 to 6 / Body text | ⌥⌘1 … ⌥⌘6 / ⌥⌘0 (the same level again also makes body text) |
-| Numbered list / Bullet list / Checklist | ⇧⌘7 / ⇧⌘8 / ⇧⌘9 on the current line(s); the same one again removes it |
+| Numbered list / Bullet list / Checklist | ⇧⌘7 / ⇧⌘8 / ⇧⌘9 on the current line(s); the same one again removes it. Numbers carry on from a numbered item just above and count each indent level separately |
 | Indent / outdent line(s) | Tab / Shift-Tab, or ⌘] / ⌘[ |
-| Wrap the selection | type `(`, `[`, `{`, `<`, `"`, `'`, `` ` ``, `*`, `_` or `~` with text selected; the text stays selected, so `*` twice makes bold |
+| Wrap the selection | type `(`, `[`, `{`, `<`, `"`, `` ` ``, `*`, `_` or `~` with text selected; the text stays selected, so `*` twice makes bold. Typing the closing character yourself afterwards steps over the one already there, so retyping `"bye"` over a selection gives `"bye"`. An apostrophe is not a wrap character |
 | Find (again to close the panel, or Escape) | ⌘F |
 | Find next / previous | ⌘G / ⇧⌘G |
 | Full screen | ⌃⌘F |
