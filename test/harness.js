@@ -30,6 +30,9 @@ const problems = [];
 process.on('uncaughtException', (e) => problems.push(`main process exception: ${e.message}`));
 let started = false;
 app.on('browser-window-created', (_e, win) => {
+  // A window that is hidden or covered has its timers slowed to one a second, which made checks
+  // that wait on the editor's own short timers (the outline's 150 ms) fail now and then.
+  win.webContents.setBackgroundThrottling(false);
   win.webContents.on('console-message', (e) => { const m = e.message || ''; if (/plugin crashed|Uncaught/.test(m)) problems.push(`page: ${m.slice(0, 200)}`); });
   win.webContents.on('did-finish-load', async () => {
     if (started) return;
