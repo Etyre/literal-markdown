@@ -9,7 +9,7 @@ import {
   drawSelection, dropCursor, highlightActiveLine, highlightTrailingWhitespace, lineNumbers,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentLess, undo, redo } from '@codemirror/commands';
-import { search, searchKeymap, openSearchPanel, closeSearchPanel, searchPanelOpen, setSearchQuery, SearchQuery } from '@codemirror/search';
+import { search, searchKeymap, openSearchPanel, closeSearchPanel, searchPanelOpen, findNext, findPrevious, setSearchQuery, SearchQuery } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, ensureSyntaxTree, indentUnit } from '@codemirror/language';
 import { merge3, keepDroppedSides, joinTouching, isConflictMarker, CONFLICT_START } from './merge.js';
@@ -395,15 +395,15 @@ function insertNewline(view) {
 function toggleWrap(view, wrap) {
   const { state } = view;
   const n = wrap.length;
-  const type = n === 2 ? 'StrongEmphasis' : 'Emphasis';
+  const [type, markName] = { '**': ['StrongEmphasis', 'EmphasisMark'], '_': ['Emphasis', 'EmphasisMark'], '~~': ['Strikethrough', 'StrikethroughMark'], '`': ['InlineCode', 'CodeMark'] }[wrap];
   const tr = state.changeByRange((range) => {
     let { from, to } = range;
-    // Already inside bold (or italic) text, anywhere in it: take that pair of markers off.
+    // Already inside text of this kind (bold, italic, struck, code), anywhere in it: take that pair of markers off.
     const parsed = ensureSyntaxTree(state, to, 100) || syntaxTree(state);
     for (const side of [1, -1]) {
       for (let nd = parsed.resolveInner(from, side); nd; nd = nd.parent) {
         if (nd.name !== type || nd.from > from || nd.to < to) continue;
-        const marks = nd.getChildren('EmphasisMark');
+        const marks = nd.getChildren(markName);
         if (marks.length < 2) continue;
         const first = marks[0], last = marks[marks.length - 1];
         const cs = state.changes([{ from: first.from, to: first.to }, { from: last.from, to: last.to }]);
@@ -466,20 +466,90 @@ function indentLines(view) {
   return true;
 }
 
-function toggleBullet(view) {
+// Bullet, numbered and check lists (Format menu). If every selected line already is that kind
+// of item the marker comes off; otherwise every line becomes one, whatever it was before.
+// Blank lines inside a multi-line selection are left alone.
+function toggleList(view, kind) {
   const { state } = view;
   const lines = new Map();
   for (const l of selectedLines(state)) lines.set(l.from, l);
-  const changes = [];
-  for (const l of lines.values()) {
-    if (lines.size > 1 && l.text.trim() === '') continue;   // no bullets on the blank lines between paragraphs
-    const m = /^([ \t]*)([-*+][ \t]+)/.exec(l.text);
-    if (m) changes.push({ from: l.from + m[1].length, to: l.from + m[0].length, insert: '' });
-    else { const ws = /^[ \t]*/.exec(l.text)[0]; changes.push({ from: l.from + ws.length, insert: '- ' }); }
-  }
+  const items = [...lines.values()].filter((l) => lines.size === 1 || l.text.trim() !== '').map((l) => {
+    const m = LIST_RE.exec(l.text);   // indent, marker, space, task box
+    const is = !m ? null : m[4] ? 'task' : /\d/.test(m[2]) ? 'number' : 'bullet';
+    const indent = m ? m[1] : /^[ \t]*/.exec(l.text)[0];
+    const prefixEnd = l.from + (m ? m[1].length + m[2].length + m[3].length + (m[4] || '').length : indent.length);
+    return { from: l.from + indent.length, to: prefixEnd, is };
+  });
+  const remove = items.every((it) => it.is === kind);
+  let n = 0;
+  const changes = items.map((it) => ({ from: it.from, to: it.to, insert: remove ? '' : kind === 'bullet' ? '- ' : kind === 'task' ? '- [ ] ' : `${++n}. ` }));
   view.dispatch({ changes, userEvent: 'input' });
   return true;
 }
+
+// Heading 1 to 6, or 0 for body text. Choosing the level a line already has turns it back
+// into body text.
+function setHeading(view, level) {
+  const { state } = view;
+  const lines = new Map();
+  for (const l of selectedLines(state)) lines.set(l.from, l);
+  const items = [...lines.values()].filter((l) => lines.size === 1 || l.text.trim() !== '').map((l) => {
+    const m = /^( {0,3})(#{1,6})([ \t]+|$)/.exec(l.text);
+    return { from: l.from + (m ? m[1].length : 0), to: l.from + (m ? m[0].length : 0), level: m ? m[2].length : 0 };
+  });
+  const off = level === 0 || items.every((it) => it.level === level);
+  const changes = items.map((it) => ({ from: it.from, to: it.to, insert: off ? '' : `${'#'.repeat(level)} ` }));
+  const cs = state.changes(changes);
+  view.dispatch({ changes: cs, selection: state.selection.map(cs, 1), userEvent: 'input' });
+  return true;
+}
+
+// ⌘K. Selected text becomes the link's text and the cursor lands between the parentheses,
+// ready for the address. A selected address goes in the parentheses instead and the cursor
+// lands in the brackets, as it does with nothing selected. Inside a link that already exists,
+// its address is selected for editing.
+function insertLink(view) {
+  const { state } = view;
+  const parsed = ensureSyntaxTree(state, state.selection.main.to, 100) || syntaxTree(state);
+  const tr = state.changeByRange((range) => {
+    const { from, to } = range;
+    for (const side of [1, -1]) {
+      for (let nd = parsed.resolveInner(from, side); nd; nd = nd.parent) {
+        if (nd.name !== 'Link' || nd.from > from || nd.to < to) continue;
+        const url = nd.getChild('URL');
+        if (url) return { range: EditorSelection.range(url.from, url.to) };
+        const marks = nd.getChildren('LinkMark');   // [ ] ( ) : an empty address sits before the last one
+        if (marks.length === 4) return { range: EditorSelection.cursor(marks[3].from) };
+      }
+    }
+    const text = state.doc.sliceString(from, to);
+    if (/^(https?:\/\/|mailto:|www\.)\S+$/i.test(text)) {
+      return { changes: { from, to, insert: `[](${text})` }, range: EditorSelection.cursor(from + 1) };
+    }
+    return {
+      changes: [{ from, insert: '[' }, { from: to, insert: ']()' }],
+      range: EditorSelection.cursor(range.empty ? from + 1 : to + 3),
+    };
+  });
+  view.dispatch(tr, { scrollIntoView: true, userEvent: 'input' });
+  view.focus();
+  return true;
+}
+
+// Typing an opening character over a selection wraps the selection instead of replacing it.
+// The text stays selected, so a second * makes bold and a ( after a [ nests. With nothing
+// selected the character is typed as usual: no closing half is ever added on its own.
+const SURROUND = { '(': ')', '[': ']', '{': '}', '<': '>', '"': '"', "'": "'", '`': '`', '*': '*', '_': '_', '~': '~', '“': '”', '‘': '’' };
+const surroundSelection = EditorView.inputHandler.of((v, from, to, text) => {
+  const close = SURROUND[text];
+  const sel = v.state.selection;
+  if (!close || v.composing || sel.ranges.some((r) => r.empty) || from !== sel.main.from || to !== sel.main.to) return false;
+  v.dispatch(v.state.changeByRange((r) => ({
+    changes: [{ from: r.from, insert: text }, { from: r.to, insert: close }],
+    range: EditorSelection.range(r.anchor + 1, r.head + 1),
+  })), { userEvent: 'input.type', scrollIntoView: true });
+  return true;
+});
 
 // =====================================================================
 // Editor setup
@@ -536,6 +606,12 @@ function withFindDraft(state) {
   return state.update({ effects: setSearchQuery.of(new SearchQuery(draft)) }).state;
 }
 
+// Keys the menu owns but CodeMirror's stock keymaps also bind. The editor sees a key first and
+// the menu only gets what the editor leaves, so with these left in, ⇧⌘L selected every match
+// instead of switching line numbers and ⇧⌘\ jumped to a bracket instead of showing the outline.
+const MENU_KEYS = new Set(['Mod-Shift-l', 'Shift-Mod-\\']);
+const withoutMenuKeys = (bindings) => bindings.filter((b) => !MENU_KEYS.has(b.key));
+
 // ⌘F opens the Find panel, and closes it when it is already open (Escape closes it too).
 const toggleFind = (v) => (searchPanelOpen(v.state) ? closeSearchPanel(v) : openSearchPanel(v));
 
@@ -558,6 +634,7 @@ function makeState(text) {
       spell.of(spellAttrs(spellOn)),
       gutter.of(lineNumbersOn ? lineNumbers() : []),
       selectHiddenPrefix,
+      surroundSelection,
       keymap.of([
         { key: 'Enter', run: insertNewline },
         // Ctrl-b / Ctrl-i alongside the menu's ⌘B / ⌘I (listed before defaultKeymap, which binds Ctrl-b to cursor-left on macOS).
@@ -573,9 +650,11 @@ function makeState(text) {
         { key: 'Shift-Tab', run: indentLess },
         // Before searchKeymap, whose Mod-f only ever opens. The scope makes it work from the panel's own fields.
         { key: 'Mod-f', run: toggleFind, scope: 'editor search-panel' },
-        ...searchKeymap,
+        // ⌘] like Tab (CodeMirror's own would indent blank lines); ⌘[ is its indentLess already.
+        { key: 'Mod-]', run: indentLines },
+        ...withoutMenuKeys(searchKeymap),
         ...historyKeymap,
-        ...defaultKeymap,
+        ...withoutMenuKeys(defaultKeymap),
       ]),
       EditorView.updateListener.of((u) => {
         if (u.docChanged) setDirty(u.state.doc.toString() !== current.savedText);
@@ -1152,10 +1231,18 @@ async function boot() {
       case 'find': toggleFind(view); return;
       case 'bold': if (!inField()) toggleWrap(view, '**'); return;
       case 'italic': if (!inField()) toggleWrap(view, '_'); return;
-      case 'bullet': if (!inField()) toggleBullet(view); return;
+      case 'strike': if (!inField()) toggleWrap(view, '~~'); return;
+      case 'code': if (!inField()) toggleWrap(view, '`'); return;
+      case 'link': if (!inField()) insertLink(view); return;
+      case 'bullet': case 'number': case 'task': if (!inField()) toggleList(view, cmd); return;
+      case 'indent': if (!inField()) indentLines(view); return;
+      case 'outdent': if (!inField()) indentLess(view); return;
+      case 'find-next': findNext(view); return;
+      case 'find-previous': findPrevious(view); return;
       case 'toggle-sidebar': setSidebar($('sidebar').classList.contains('hidden')); return;
       case 'toggle-outline': setOutline($('outline').classList.contains('hidden')); return;
       case 'toggle-raw': return toggleRaw();
+      default: if (/^heading-[0-6]$/.test(cmd) && !inField()) setHeading(view, Number(cmd.slice(-1))); return;
     }
   });
   // A path routed here by the main process. It can arrive while the saved folder and file are

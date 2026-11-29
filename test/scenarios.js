@@ -36,6 +36,71 @@ module.exports = async (t) => {
   check('Enter inside a code block does not add a bullet', await doc(), '```\n- code\n\n```\n');
   await setDoc('text\n\n- - -', 11); await wait(200); await enter();
   check('Enter after a rule written with dashes does not add a bullet', await doc(), 'text\n\n- - -\n');
+  // ---- Format menu commands
+  const sel = () => ev(`(() => { const m = literalView.state.selection.main; return [m.from, m.to]; })()`);
+  await setDoc('see docs here', 4, 8); await menu('link');
+  check('Link wraps the selection and puts the cursor in the address', [await doc(), await sel()], ['see [docs]() here', [11, 11]]);
+  await setDoc('see here', 4); await menu('link');
+  check('Link with nothing selected leaves the cursor in the text', [await doc(), await sel()], ['see []()here', [5, 5]]);
+  await setDoc('go https://example.com/a now', 3, 24); await menu('link');
+  check('Link on a selected address puts it in the parentheses', [await doc(), await sel()], ['go [](https://example.com/a) now', [4, 4]]);
+  await setDoc('a [docs](http://x.y) b', 5); await wait(200); await menu('link');
+  check('Link inside an existing link selects its address', [await doc(), await sel()], ['a [docs](http://x.y) b', [9, 19]]);
+  await setDoc('a [docs]() b', 5); await wait(200); await menu('link');
+  check('Link inside a link with no address goes to the parentheses', await sel(), [9, 9]);
+  await setDoc('old word', 4, 8); await menu('strike');
+  check('Strikethrough wraps', await doc(), 'old ~~word~~');
+  await wait(200); await menu('strike');
+  check('Strikethrough again unwraps', await doc(), 'old word');
+  await setDoc('run make now', 4, 8); await menu('code');
+  check('Inline Code wraps', await doc(), 'run `make` now');
+  await setDoc('run `make` now', 6); await wait(200); await menu('code');
+  check('Inline Code with the cursor inside unwraps', await doc(), 'run make now');
+  await setDoc('one\n\ntwo', 0, 8); await menu('number');
+  check('Numbered List numbers the lines in order', await doc(), '1. one\n\n2. two');
+  await menu('task');
+  check('Checklist converts a numbered list', await doc(), '- [ ] one\n\n- [ ] two');
+  await menu('bullet');
+  check('Bullet List converts a checklist', await doc(), '- one\n\n- two');
+  await menu('bullet');
+  check('Bullet List again removes the bullets', await doc(), 'one\n\ntwo');
+  await setDoc('  - nested', 6); await menu('number');
+  check('a list change keeps the indentation', await doc(), '  1. nested');
+  await setDoc('Title\nmore', 2); await menu('heading-2');
+  check('Heading 2', await doc(), '## Title\nmore');
+  await menu('heading-3');
+  check('a different heading level replaces the old one', await doc(), '### Title\nmore');
+  await menu('heading-3');
+  check('the same heading level again makes body text', await doc(), 'Title\nmore');
+  await setDoc('# Title', 3); await menu('heading-0');
+  check('Body Text removes the heading', await doc(), 'Title');
+
+  // ---- Typing an opening character over a selection wraps it
+  const typeChar = async (ch) => { await ev(`(() => { literalView.focus(); document.execCommand('insertText', false, ${JSON.stringify(ch)}); })()`); await wait(100); };
+  await setDoc('say hello now', 4, 9); await typeChar('(');
+  check('( over a selection wraps it and keeps it selected', [await doc(), await sel()], ['say (hello) now', [5, 10]]);
+  await typeChar('['); await typeChar('"');
+  check('[ and " nest around it', await doc(), 'say (["hello"]) now');
+  await setDoc('say hello now', 4, 9); await typeChar('*'); await typeChar('*');
+  check('* twice over a selection makes bold', await doc(), 'say **hello** now');
+  await setDoc('say hello now', 4, 9); await typeChar('x');
+  check('an ordinary character still replaces the selection', await doc(), 'say x now');
+  await setDoc('say now', 4); await typeChar('(');
+  check('( with nothing selected is just typed', await doc(), 'say (now');
+
+  // ---- Keys the menu owns must not be taken by the editor first
+  const swallowed = await ev(`(() => {
+    const keys = [['l', 76, true], ['\\\\', 220, true], ['\\\\', 220, false], ['k', 75, false], ['e', 69, false], ['x', 88, true], ['7', 55, true], ['8', 56, true], ['9', 57, true], ['s', 83, false], ['n', 78, false], ['o', 79, false], ['d', 68, false]];
+    literalView.dispatch({ selection: { anchor: 0 } });
+    return keys.filter(([key, keyCode, shiftKey]) => {
+      const e = new KeyboardEvent('keydown', { key: shiftKey ? key.toUpperCase() : key, keyCode, metaKey: true, shiftKey, bubbles: true, cancelable: true });
+      literalView.contentDOM.dispatchEvent(e);
+      return e.defaultPrevented;
+    }).map(([key, , shiftKey]) => (shiftKey ? 'Shift-' : '') + 'Cmd-' + key);
+  })()`);
+  // Cmd-d is the control: the editor does bind it, so it shows the check can see a taken key.
+  check('the editor leaves the menu\'s shortcuts for the menu', swallowed, ['Cmd-d']);
+
   await setDoc('> # Quoted head\n\n# Plain **bold**\n'); await wait(400);
   check('outline labels', await ev(`[...document.querySelectorAll('#outline-list li')].map((l) => l.textContent)`), ['Quoted head', 'Plain bold']);
   await setDoc('abc', 3); await typeLine(1, 'abcX');

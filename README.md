@@ -97,9 +97,15 @@ To see what the app is holding in state: `cat ~/Library/Application\ Support/lit
 | Save / Save As | ⌘S / ⇧⌘S |
 | Rename the open file | File > Rename…, or right-click it in the sidebar |
 | Bold / Italic | ⌘B / ⌘I |
-| Toggle bullet on the current line(s) | ⇧⌘8 |
-| Indent / outdent line(s) | Tab / Shift-Tab |
+| Strikethrough / Inline code | ⇧⌘X / ⌘E |
+| Link | ⌘K: selected text becomes the link text and the cursor lands in the parentheses for the address. A selected address goes in the parentheses instead. Inside an existing link it selects the address |
+| Heading 1 to 6 / Body text | ⌥⌘1 … ⌥⌘6 / ⌥⌘0 (the same level again also makes body text) |
+| Numbered list / Bullet list / Checklist | ⇧⌘7 / ⇧⌘8 / ⇧⌘9 on the current line(s); the same one again removes it |
+| Indent / outdent line(s) | Tab / Shift-Tab, or ⌘] / ⌘[ |
+| Wrap the selection | type `(`, `[`, `{`, `<`, `"`, `'`, `` ` ``, `*`, `_` or `~` with text selected; the text stays selected, so `*` twice makes bold |
 | Find (again to close the panel, or Escape) | ⌘F |
+| Find next / previous | ⌘G / ⇧⌘G |
+| Full screen | ⌃⌘F |
 | Show / hide the files sidebar | ⌘\, View menu, or its `«` button and **Files »** in the top bar |
 | Show / hide the outline | ⇧⌘\, View menu, or its `«` button and **Outline »** in the top bar |
 | Jump to a heading | click it in the outline |
@@ -151,6 +157,7 @@ Line endings: a file that uses CRLF throughout is edited as usual and saved back
 
 ## Gotchas learned
 
+- **A menu shortcut does nothing if CodeMirror's stock keymaps bind the same key.** The editor sees a key first and the menu only gets what it leaves. ⇧⌘L (Line Numbers) and ⇧⌘\\ (Outline) were dead from the day they were added because `searchKeymap` and `defaultKeymap` bind them; `MENU_KEYS` in `renderer.js` now filters those out. Before giving a menu item an accelerator, grep `node_modules/@codemirror/{commands,search}/dist/index.js` for it; the test "the editor leaves the menu's shortcuts for the menu" lists the ones checked.
 - **One exception inside the Rendered-mode plugin switches Rendered mode off until the file is reloaded.** CodeMirror catches the throw, logs "CodeMirror plugin crashed" and drops the plugin. Two things throw: an empty mark decoration (`[](url)`, or `![](pic.png)` with the cursor next to it) and a replace decoration that crosses a line break (an image whose alt text is on two lines). `mark()` and `replace()` in `buildDecorations` now refuse both; keep new decorations going through them.
 - **Decorations must be rebuilt when the syntax tree changes, not only on edits and scrolling.** A long file is parsed in the background after it opens; without the tree comparison in the plugin's `update`, text scrolled to early stays unstyled until the next keystroke.
 - **Menu accelerators reach the document even while the cursor is in the Find or rename field.** ⌘Z, ⌘B, ⌘I and ⇧⌘8 belong to the menu, so the menu handler checks `inField()` first; without that, ⌘Z in the Find field undid edits in the document behind it.
