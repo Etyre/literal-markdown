@@ -59,7 +59,7 @@ const done = (r, ok) => { if (!ok) console.log(`        window lists written, in
     for (const n of ['a.md', 'b.md', 'c.md']) fs.writeFileSync(path.join(dir, 'files', n), `${n}\n`);
     fs.writeFileSync(path.join(dir, 'user-data', 'state.json'), JSON.stringify({ windows: [{}] }));   // one empty window
   }, { LITERAL_OPEN_THREE: '1' });
-  const ok = check('three files opened at once each get a window', names(r.json('files', 'after-open.json') || []), ['a.md', 'b.md', 'c.md']);
+  const ok = check('files opened at once each get one window, even one asked for twice', names(r.json('files', 'after-open.json') || []), ['a.md', 'b.md', 'c.md']);
   done(r, ok);
 }
 

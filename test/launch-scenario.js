@@ -7,7 +7,7 @@ module.exports = async (t) => {
   const files = () => Promise.all(BrowserWindow.getAllWindows().sort((a, b) => a.id - b.id).map((w) => w.webContents.executeJavaScript(`document.getElementById('status-file').textContent`)));
   t.fs.writeFileSync(`${t.files}/restored.json`, JSON.stringify(await files()));
   if (process.env.LITERAL_OPEN_THREE) {
-    for (const n of ['a.md', 'b.md', 'c.md']) app.emit('open-file', { preventDefault() {} }, `${t.files}/${n}`);
+    for (const n of ['a.md', 'a.md', 'b.md', 'c.md']) app.emit('open-file', { preventDefault() {} }, `${t.files}/${n}`);
     await t.wait(2500);
     t.fs.writeFileSync(`${t.files}/after-open.json`, JSON.stringify(await files()));
   }

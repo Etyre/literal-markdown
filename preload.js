@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('literal', {
   pathForFile: (file) => webUtils.getPathForFile(file),   // for a file dropped on the window
+  openSettled: () => ipcRenderer.send('open-settled'),
   fileUnavailable: () => ipcRenderer.invoke('file-unavailable'),
   readFile: (file) => ipcRenderer.invoke('read-file', file),
   writeFile: (file, text) => ipcRenderer.invoke('write-file', file, text),

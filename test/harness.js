@@ -31,10 +31,11 @@ dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] });
 dialog.showMessageBoxSync = () => { if (answers.delay) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, answers.delay); return answers.message; };
 // With LITERAL_KEEP, every write of the window list is logged beside it, to see what a quit wrote and when.
 if (process.env.LITERAL_KEEP) {
-  const write = fs.writeFileSync;
-  fs.writeFileSync = (file, data, ...rest) => {
-    if (String(file).endsWith('state.json')) { try { fs.appendFileSync(path.join(tmp, 'writes.log'), `${JSON.parse(data).windows.map((w) => path.basename(w.file || 'untitled')).join(',')}\n`); } catch {} }
-    return write(file, data, ...rest);
+  // (The app writes a temporary file and renames it over state.json.)
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (String(to).endsWith('state.json')) { try { fs.appendFileSync(path.join(tmp, 'writes.log'), `${JSON.parse(fs.readFileSync(from, 'utf8')).windows.map((w) => path.basename(w.file || 'untitled')).join(',')}\n`); } catch {} }
+    return rename(from, to);
   };
 }
 const handedToOS = [];

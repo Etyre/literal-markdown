@@ -22,7 +22,10 @@ if (!app.isPackaged && app.getPath('userData') === path.join(app.getPath('appDat
 const firstInstance = app.requestSingleInstanceLock();
 if (!firstInstance) app.exit(0);
 app.on('second-instance', (_e, argv, cwd) => {
-  const arg = argv.slice(app.isPackaged ? 1 : 2).find((a) => !a.startsWith('-'));
+  // Chromium adds switches of its own after argv[0], so positions cannot be counted on: of the
+  // arguments that are not switches, an unpackaged run's first is the app's own path.
+  const rest = argv.slice(1).filter((a) => !a.startsWith('-'));
+  const arg = app.isPackaged ? rest[0] : rest[1];
   if (arg) openPath(path.resolve(cwd, arg));
   const w = focusedWindow();
   if (w) { if (w.isMinimized()) w.restore(); w.focus(); }
@@ -53,7 +56,16 @@ function loadState() {
   for (const file of [statePath(), `${statePath()}.bak`]) {
     let text;
     try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }   // not there: a first launch
-    try { st = JSON.parse(text); if (st && typeof st === 'object') break; st = null; } catch {}
+    try {
+      st = JSON.parse(text);
+      if (st && typeof st === 'object') {
+        // What this launch started from, kept until the next launch: the .bak is only one write
+        // behind, so it cannot give back a list that was already wrong when it was saved.
+        try { fs.writeFileSync(`${statePath()}.launch`, text); } catch {}
+        break;
+      }
+      st = null;
+    } catch {}
     console.error(`${file} could not be read as state; it is kept as a .corrupt file`);
     try { fs.renameSync(file, `${file}.corrupt-${Date.now()}`); } catch {}
   }
@@ -122,7 +134,7 @@ function askToSave(win, rec) {
     buttons: ['Save', "Don't Save", 'Cancel'],
     defaultId: 0,
     cancelId: 2,
-    message: `${path.basename(rec.state.file || 'Untitled')} has unsaved changes.`,
+    message: `${rec.unloaded ? 'Untitled' : path.basename(rec.state.file || 'Untitled')} has unsaved changes.`,
     detail: 'Save before closing?',
   });
 }
@@ -240,18 +252,22 @@ function createWindow(initial = {}) {
     // Closing the last window quits the app; snapshot it while it still counts.
     if (!quitting && !quitStates && windows.size === 1) persistNow();
     if (!rec.dirty) return;
+    const choice = askToSave(win, rec);
+    // Don't Save lets the close go ahead as it is, and a quit in progress with it. (Preventing
+    // it and closing by hand left the quit's flags cleared while the other windows were still
+    // closing, and the last of them was then saved as the only window.)
+    if (choice === 1) {
+      rec.dirty = false;
+      if (rec.quitAfterClose && !quitting) { rec.quitAfterClose = false; e.preventDefault(); quitResuming = true; win.destroy(); app.quit(); }   // asked a second time after a save, within a quit that had stopped for it
+      return;
+    }
     e.preventDefault();
     const wasQuitting = quitting;
-    quitting = false;   // a prevented close cancels the quit; we restart it below if the user didn't cancel
-    const choice = askToSave(win, rec);
+    quitting = false;   // a prevented close cancels the quit; it is restarted once the save is done
     if (choice === 0) {
       rec.closeAfterSave = true;
       rec.quitAfterClose = wasQuitting || !!rec.quitAfterClose;   // kept if this is a second asking within the same quit
       win.webContents.send('menu', 'save');
-    } else if (choice === 1) {
-      rec.dirty = false;
-      win.destroy();
-      if (wasQuitting || rec.quitAfterClose) { quitResuming = true; app.quit(); }
     } else { rec.quitAfterClose = false; endQuit(); }
   });
   win.on('closed', () => {
@@ -265,9 +281,9 @@ function createWindow(initial = {}) {
     else if (!quitting && !quitStates && !windows.size) persistNow([rec.state]);
     else clearTimeout(persistTimer);
   });
-  // Nothing can be saved from a page that has died; do not keep asking about it.
+  // Nothing can be saved from a page that has died; do not keep asking about it. (Not on
+  // 'unresponsive': that can fire for a healthy page after the main process sat in a prompt.)
   win.webContents.on('render-process-gone', () => { rec.dirty = false; giveUpOn(rec); });
-  win.on('unresponsive', () => giveUpOn(rec));
   return win;
 }
 
@@ -277,13 +293,18 @@ function openPath(file) {
   let isDir = false;
   try { isDir = fs.statSync(file).isDirectory(); } catch {}
   // (A window whose file could not be loaded at launch still remembers it, but shows nothing.)
-  for (const [w, r] of windows) if (!r.unloaded && (isDir ? r.state.folder : r.state.file) === file) { w.focus(); return w; }
+  for (const [w, r] of windows) {
+    if (r.claimed === file || (!r.unloaded && (isDir ? r.state.folder : r.state.file) === file)) { w.focus(); return w; }
+    // The window that could not load this very file at launch is the one to load it now.
+    if (r.unloaded && r.state.file === file && !r.dirty && !r.claimed) { r.claimed = file; w.webContents.send('open-path', file); w.focus(); return w; }
+  }
   const focused = focusedWindow();
   const rec = focused && windows.get(focused);
   if (rec && (!rec.state.file || rec.unloaded) && !rec.dirty && !rec.claimed) {
-    // Claimed at once: three files opened together each used to see the same empty window and
-    // all go to it, so only the last one opened.
-    rec.claimed = true;
+    // Claimed at once, by path: three files opened together each used to see the same empty
+    // window and all go to it, so only the last one opened. The renderer reports when it has
+    // dealt with the path, whatever came of it ('open-settled'), and the claim ends there.
+    rec.claimed = file;
     if (focused.webContents.isLoading()) rec.pendingOpen = file;
     else focused.webContents.send('open-path', file);
     focused.focus();
@@ -479,7 +500,7 @@ ipcMain.handle('open-path', (_e, file) => shell.openPath(file));
 ipcMain.handle('open-new-window', (e, file) => {
   // Another window that already has the file comes forward instead of a second editor on it.
   const self = winOf(e.sender);
-  for (const [w, r] of windows) if (w !== self && r.state.file === file) { w.focus(); return; }
+  for (const [w, r] of windows) if (w !== self && !r.unloaded && r.state.file === file) { w.focus(); return; }
   newWindow({ file });
 });
 ipcMain.handle('get-state', (e) => { const rec = recOf(e.sender); return { ...(rec ? rec.state : {}), raw: globalRaw, spell: globalSpell, lineNumbers: globalLineNumbers }; });
@@ -488,7 +509,7 @@ ipcMain.handle('set-state', (e, patch) => {
   if (raw !== undefined) globalRaw = !!raw;
   const rec = recOf(e.sender);
   if (rec) Object.assign(rec.state, rest);
-  if (rec && 'file' in rest) { rec.unloaded = false; rec.claimed = false; }
+  if (rec && 'file' in rest) rec.unloaded = false;
   // File > Open Recent. Not for a window reporting the file it was restored with at launch:
   // that reshuffled the list on every start.
   const restored = rec && rec.restoredFile === rest.file && recent.includes(rest.file);
@@ -521,8 +542,10 @@ ipcMain.on('saved', (e) => {
   // The last window, saved under a new name on its way out: the list written when it began to
   // close has it as untitled.
   if (!quitStates && windows.size === 1) persistNow();
+  const resume = rec.quitAfterClose;
+  if (resume) quitResuming = true;   // before the window goes: its `closed` must still see a quit in progress
   win.destroy();
-  if (rec.quitAfterClose) { quitResuming = true; app.quit(); }
+  if (resume) app.quit();
 });
 ipcMain.on('save-cancelled', (e) => {
   const rec = recOf(e.sender);
@@ -569,6 +592,7 @@ function openExternal(url) { if (/^(https?|mailto):/i.test(String(url))) shell.o
 // The window's file could not be read at launch (a volume not mounted yet, a file not yet
 // downloaded). The window keeps it, so the next launch tries again; until then it counts as
 // an empty window that the next file opened may use.
+ipcMain.on('open-settled', (e) => { const rec = recOf(e.sender); if (rec) rec.claimed = null; });
 ipcMain.handle('file-unavailable', (e) => { const rec = recOf(e.sender); if (rec) rec.unloaded = true; });
 ipcMain.handle('open-external', (_e, url) => openExternal(url));
 ipcMain.handle('dialog-open-folder', async (e) => {

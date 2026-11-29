@@ -1539,7 +1539,8 @@ async function boot() {
   // still being restored below; it waits for that, or the two would race for the sidebar.
   let openedFromOS = false, booted;
   const ready = new Promise((resolve) => { booted = resolve; });
-  api.onOpenPath((file) => { openedFromOS = true; ready.then(() => openFile(file)); });
+  // Main is told when the path has been dealt with, opened or not: it holds this window for the path until then.
+  api.onOpenPath((file) => { openedFromOS = true; ready.then(() => openFile(file)).catch((err) => notOpened(file)).finally(() => api.openSettled()); });
   api.onFileChanged((file) => { if (file === current.file) mergeFromDisk(file); });
   api.onPathRenamed(onPathRenamed);
   api.onLineNumbers((on) => { lineNumbersOn = on; view.dispatch({ effects: gutter.reconfigure(on ? lineNumbers() : []) }); });
