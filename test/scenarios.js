@@ -107,8 +107,10 @@ module.exports = async (t) => {
   check('Inline Code around a backtick uses a longer fence', await doc(), '``a`b``');
   await setDoc('![alt](p.png)', 4); await wait(200); await menu('link');
   check('Link inside an image selects its address', [await doc(), await sel()], ['![alt](p.png)', [7, 12]]);
-  await setDoc('see [foo][bar] x', 6); await wait(200); await menu('link');
-  check('Link inside a reference link changes nothing', await doc(), 'see [foo][bar] x');
+  await setDoc('see [foo][bar] x\n\n[bar]: http://x.y\n', 6); await wait(250); await menu('link');
+  check('Link inside a reference link changes nothing', await doc(), 'see [foo][bar] x\n\n[bar]: http://x.y\n');
+  await setDoc('a [see chapter two] b', 7, 14); await wait(250); await menu('link');
+  check('Link works on text inside brackets that are not a link', await doc(), 'a [see [chapter]() two] b');
   await setDoc('a [d](http://x)', 15); await wait(200); await menu('link');
   check('Link right after a link starts a new one', await doc(), 'a [d](http://x)[]()');
   await setDoc('go www.example.com now', 3, 18); await menu('link');
@@ -169,6 +171,33 @@ module.exports = async (t) => {
   check('emphasis inside plain brackets is still styled', [await linkTexts('a [**bold** note]\n\nend'), await ev(`!!document.querySelector('.cm-content .lm-strong')`)], [[], true]);
   await setDoc('![pic]\n\nend', 11); await wait(250);
   check('an image with no address is left as text', await ev(`!!document.querySelector('.cm-content .lm-image')`), false);
+
+  check('a line that only looks like a definition does not make links', [await linkTexts('[TODO]: fix this later\n\nand [TODO] here\n\nend'), (await shown()).split('\n')[0]], [[], '[TODO]: fix this later']);
+  check('nor does one inside a code block', await linkTexts('```\n[a]: http://x.y\n```\n\nsee [a] ok\n\nend'), []);
+  check('a definition inside a quote counts', (await linkTexts('> [a]: http://x.y\n\nsee [a] ok\n\nend')).includes('a'), true);
+  check('a bare address inside brackets stays visible', [(await linkTexts('note [see http://example.com] end\n\nx'), (await shown()).split('\n')[0])], ['note [see http://example.com] end']);
+  await linkTexts('a [http://a.com](http://b.com) b\n\nx');
+  check('the address of a link is the one in the parentheses', await ev(`(() => { const el = document.querySelector('.cm-content .lm-link'); return el ? el.textContent : null; })()`), 'http://a.com');
+
+  // ---- Third review
+  const arrowUp = async () => { await ev(`literalView.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38, bubbles: true, cancelable: true }))`); await wait(100); };
+  const P = 'text\n\n\n\nmore text\n';
+  // The abandoned pair leaves no trace in the history, so this Undo undoes whatever came before
+  // it (here, the previous check's document); what matters is that the pair is not back.
+  await setDoc(P, 6); await menu('bold'); await arrowUp();
+  check('an abandoned pair is gone', await doc(), P);
+  await menu('undo'); await arrowUp(); await arrowUp();
+  check('and Undo does not bring it back', (await doc()).includes('****'), false);
+  await setDoc(P, 6); await menu('bold'); await menu('undo'); await menu('redo'); await select(0); await wait(100);
+  check('nor does Redo', await doc(), P);
+  await setDoc(P, 6); await menu('bold'); await menu('italic'); await select(0); await wait(100);
+  check('Bold then Italic with nothing typed is all taken out', await doc(), P);
+  await setDoc('1. a\nplain\n   sub\n2. c\n3. d', 5, 15); await menu('number');
+  check('renumbering carries on past a nested item', await doc(), '1. a\n2. plain\n   1. sub\n3. c\n4. d');
+  await setDoc('> 1. a\n> 2. b\n\n  1. outside\n  2. outside', 4); await menu('number');
+  check('renumbering stops at the end of a quote', await doc(), '> a\n> 1. b\n\n  1. outside\n  2. outside');
+  await setDoc('- - -', 2); await wait(250); await menu('heading-2');
+  check('Heading on a rule written with dashes does not split it', await doc(), '## - - -');
 
   // ---- Left over from the reviews
   await setDoc('```\n- x = 1\n```\n', 4, 11); await wait(250); await typeChar('(');
