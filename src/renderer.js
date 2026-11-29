@@ -70,6 +70,13 @@ class IndentWidget extends WidgetType {
   }
   ignoreEvent() { return false; }
 }
+// The bar of a quote that is inside a list item, drawn in place of its `>`, after the bullet.
+// (A quote that is not in a list has its bars drawn down the left edge of the line instead.)
+class QuoteBarWidget extends WidgetType {
+  eq() { return true; }
+  toDOM() { const s = document.createElement('span'); s.className = 'lm-quotebar'; return s; }
+  ignoreEvent() { return false; }
+}
 class HrWidget extends WidgetType {
   eq() { return true; }
   toDOM() { const s = document.createElement('span'); s.className = 'lm-hr'; return s; }
@@ -185,6 +192,17 @@ const hide = Decoration.replace({});
 const markDeco = (cls) => Decoration.mark({ class: cls });
 const mark = (cls) => ({ range: (from, to) => (to > from ? markDeco(cls).range(from, to) : null) });
 const lineCls = (cls) => Decoration.line({ class: cls });
+
+// Quotes are drawn in one of two ways. One that is not inside a list item gets a bar down the
+// left edge of its lines (and its text is padded clear of it). One inside a list item cannot:
+// the edge is where the bullet is, so its `>` is replaced by a bar in the text instead.
+const inListItem = (node) => { for (let a = node.parent; a; a = a.parent) if (a.name === 'ListItem') return true; return false; };
+// How many edge-drawn quotes a node is in (itself included).
+function edgeQuotes(node) {
+  let n = 0;
+  for (let a = node; a; a = a.parent) if (a.name === 'Blockquote' && !inListItem(a)) n++;
+  return n;
+}
 
 function buildDecorations(view) {
   const { state } = view;
@@ -314,23 +332,30 @@ function buildDecorations(view) {
             replace(marker.from, spaceAfter(marker.to), Decoration.replace({ widget: new TaskWidget(checked) }));
             prefix += CHECK_EM;
           }
-          let quotes = 0;
-          for (let a = item; a; a = a.parent) if (a.name === 'Blockquote') quotes++;
+          const quotes = edgeQuotes(item);
           // The quote bars take QUOTE_PX each (see .lm-quote); this padding replaces the one that rule sets.
           decos.push(Decoration.line({ attributes: { style: `padding-left:calc(${quotes * QUOTE_PX}px + ${prefix.toFixed(2)}em);text-indent:-${prefix.toFixed(2)}em` } }).range(line.from));
         } else if (n === 'Blockquote') {
           // How deep in quotes each line is: a quote inside a quote draws two bars.
-          let depth = 0;
-          for (let a = node.node; a; a = a.parent) if (a.name === 'Blockquote') depth++;
+          const depth = edgeQuotes(node.node);
+          if (inListItem(node.node)) return;   // drawn by its `>` marks instead, see QuoteMark
           for (let p = node.from; p <= node.to;) { const l = doc.lineAt(p); quoteDepth.set(l.from, Math.max(depth, quoteDepth.get(l.from) || 0)); p = l.to + 1; }
         } else if (n === 'QuoteMark') {
           // The bare > that joins two paragraphs of one quote is hidden like any other; the bar
           // down the side shows the line is part of the quote. It shows while the cursor is on
           // the line, so it is clear what Backspace there will remove.
           const bare = /^[> \t]*$/.test(doc.lineAt(node.from).text);
-          hideWithSpace(node.from, node.to, bare && lineTouched(node.from));
+          // Its quote is the nearest one above it: on a quote's later lines the mark sits inside the paragraph.
+          let quote = node.node.parent;
+          while (quote && quote.name !== 'Blockquote') quote = quote.parent;
+          if (quote && inListItem(quote) && !(bare && lineTouched(node.from))) {
+            const end = doc.sliceString(node.to, node.to + 1) === ' ' ? node.to + 1 : node.to;
+            replace(node.from, end, Decoration.replace({ widget: new QuoteBarWidget() }));
+          } else hideWithSpace(node.from, node.to, bare && lineTouched(node.from));
         } else if (n === 'FencedCode' || n === 'CodeBlock') {
           linesOf(node.from, node.to, 'lm-codeblock');
+          // The walk stops at a code block, so the `>` of a quoted one is hidden from here.
+          for (let c = node.node.firstChild; c; c = c.nextSibling) if (c.name === 'QuoteMark') hideWithSpace(c.from, c.to, false);
           if (n === 'FencedCode') {
             const info = node.node.getChild('CodeInfo');
             let i = 0;
@@ -393,6 +418,16 @@ const selectHiddenPrefix = EditorState.transactionFilter.of((tr) => {
     return p;
   };
   const fix = (pos) => { const line = doc.lineAt(pos); const end = prefixEnd(line.from); return end > line.from && pos === end ? line.from : pos; };
+  // A cursor that arrives at the very start of a line stands in front of the hidden marker,
+  // and what is typed there lands before it: `x# Title`, `x> quote`, `x- item`. It is put after
+  // the marker, at the visible start. Arriving from that visible start (Left was pressed there)
+  // is let through, so the cursor can still get in front of the marker and out of the line.
+  const main = tr.newSelection.main;
+  if (tr.newSelection.ranges.length === 1 && main.empty) {
+    const line = doc.lineAt(main.head), end = prefixEnd(line.from);
+    if (main.head === line.from && end > line.from && tr.startState.selection.main.head !== end) return [tr, { selection: EditorSelection.cursor(end, 1) }];
+    return tr;
+  }
   let changed = false;
   const ranges = tr.newSelection.ranges.map((r) => {
     if (r.empty || doc.lineAt(r.from).number === doc.lineAt(r.to).number) return r;

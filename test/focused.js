@@ -98,7 +98,7 @@ module.exports = async (t) => {
   // ---- Real mouse
   await setDoc('# First\n\ntext\n\n## Second\n\nmore\n', 0); await wait(400);
   await click('#outline-list li:nth-child(2)');
-  check('clicking an outline heading moves the cursor to it', (await sel())[0], 15);
+  check('clicking an outline heading puts the cursor at the start of its text', (await sel())[0], 18);
   await setDoc('- [ ] task\n\nend', 15); await wait(300);
   await click('.cm-content .lm-check');
   check('clicking a checkbox ticks it', await doc(), '- [x] task\n\nend');

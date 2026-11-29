@@ -236,6 +236,18 @@ module.exports = async (t) => {
   await quoteLines('> quote\n\nend');
   check('the text of a quote is clear of its bar', await ev(`parseFloat(getComputedStyle(document.querySelector('.cm-content .lm-quote')).paddingLeft) >= 12`), true);
 
+  const arrowDown = async () => { await ev(`literalView.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true, cancelable: true }))`); await wait(120); };
+  await setDoc('> First\n>\n> Second\n\nafter', 2); await wait(250); await arrowDown(); await typeChar('x');
+  check('typing on the bare > line, arrived at from above, lands after the >', await doc(), '> First\n>x\n> Second\n\nafter');
+  await setDoc('para\n\n# Title\n\n- item\n', 0); await wait(250); await select(6); await wait(100); await typeChar('x');
+  check('a cursor put at the start of a heading types after the hidden #', await doc(), 'para\n\n# xTitle\n\n- item\n');
+  await setDoc('para\n\n# Title\n\n- item\n', 0); await wait(250); await select(15); await wait(100); await typeChar('x');
+  check('and at the start of a bullet, after the bullet', await doc(), 'para\n\n# Title\n\n- xitem\n');
+  await setDoc('- > quoted\n  > more\n- plain\n\nend', 32); await wait(250);
+  check('a quote inside a list item has its bar after the bullet, not through it',
+    await ev(`[document.querySelectorAll('.cm-content .lm-quotebar').length, document.querySelectorAll('.cm-content .lm-quote').length]`), [2, 0]);
+  check('the > of a quoted code block is hidden', (await quoteLines('> ```\n> code\n> ```\n\nend'))[1], [1, 'code']);
+
   // ---- Keys the menu owns must not be taken by the editor first
   const swallowed = await ev(`(() => {
     const keys = [['l', 76, true], ['\\\\', 220, true], ['\\\\', 220, false], ['k', 75, false], ['e', 69, false], ['x', 88, true], ['7', 55, true], ['8', 56, true], ['9', 57, true], ['s', 83, false], ['n', 78, false], ['o', 79, false], ['d', 68, false]];
