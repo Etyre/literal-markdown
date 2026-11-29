@@ -51,6 +51,10 @@ let started = false;
 // app that is in front, so that run shows the window, takes the keyboard for about half a
 // minute, and must not be started while someone is typing.
 const FOCUSED = process.env.LITERAL_FOCUSED === '1';
+// The app brings a window forward before asking about its unsaved changes. Here that would make
+// an invisible window the one the keyboard types into: whatever the person at the machine typed
+// next went into the test's document (it once failed a check with "en" in a saved file).
+if (!FOCUSED) { const { BrowserWindow } = require('electron'); BrowserWindow.prototype.show = BrowserWindow.prototype.showInactive; BrowserWindow.prototype.focus = () => {}; }
 if (app.dock && !FOCUSED) app.dock.hide();
 app.on('browser-window-created', (_e, win) => {
   if (!FOCUSED) {

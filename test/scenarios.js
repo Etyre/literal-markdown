@@ -219,6 +219,15 @@ module.exports = async (t) => {
   await setDoc('text\n\n', 6); await menu('bold'); await typeAll('hi'); await select(0); await wait(100);
   check('and stays once something is typed in it', await doc(), 'text\n\n**hi**');
 
+  // ---- A heading shows its #s while the cursor is on its line
+  const firstLine = () => ev(`document.querySelector('.cm-content .cm-line').innerText.replace(/\\n$/, '')`);
+  await setDoc('## Title\n\ntext', 13); await wait(250);
+  check('a heading hides its #s when the cursor is elsewhere', await firstLine(), 'Title');
+  await select(5); await wait(250);
+  check('and shows them when the cursor is on its line', await firstLine(), '## Title');
+  await select(13); await wait(250);
+  check('and hides them again when it leaves', await firstLine(), 'Title');
+
   // ---- Block quotes
   const quoteLines = async (text, cursor) => { await setDoc(text, cursor === undefined ? text.length : cursor); await wait(250); return ev(`[...document.querySelectorAll('.cm-content .cm-line')].map((l) => [l.classList.contains('lm-quote') ? Number(l.style.getPropertyValue('--qd')) : 0, l.innerText.replace(/\\n$/, '')])`); };
   check('a quote of two paragraphs joined by a bare > is one quote, and the > is not shown',

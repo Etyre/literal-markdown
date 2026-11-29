@@ -132,7 +132,7 @@ Block quotes: a line starting with `>` is drawn with a bar down its left side an
 
 A cursor that arrives at the start of a line with a hidden marker (`#`, `>`, a bullet, indentation) is placed after the marker, so what you type goes into the text and not in front of the marker. Pressing Left from there steps in front of it.
 
-In Rendered mode, clicking a checkbox toggles its `[ ]` / `[x]`, Backspace at the start of a heading or quote removes its hidden marker, ⌘B or ⌘I with the cursor anywhere inside bold or italic text removes it, Tab and ⇧⌘8 on a selection leave its blank lines alone, and image paths are resolved relative to the file. An empty heading keeps its `#` visible so no line can be secretly a heading; an empty quote line needs no such thing, its bar shows what it is.
+In Rendered mode, clicking a checkbox toggles its `[ ]` / `[x]`, Backspace at the start of a heading or quote removes its hidden marker, ⌘B or ⌘I with the cursor anywhere inside bold or italic text removes it, Tab and ⇧⌘8 on a selection leave its blank lines alone, and image paths are resolved relative to the file. A heading shows its `#`s while the cursor is on its line, so its level can be seen and edited, and hides them again when the cursor leaves. An empty heading keeps its `#` visible so no line can be secretly a heading; an empty quote line needs no such thing, its bar shows what it is.
 
 Enter at the end of a bullet continues the list; Enter on an empty bullet ends it. Enter elsewhere inserts a plain newline with no automatic indentation, so the editor itself never creates whitespace-only lines.
 

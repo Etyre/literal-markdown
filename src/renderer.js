@@ -257,8 +257,10 @@ function buildDecorations(view) {
           linesOf(node.from, node.to, `lm-h${level}`);
           // A heading with no text yet keeps its # visible, so an empty line can't be a secret heading.
           const empty = /^#+[ \t]*(#+[ \t]*)?$/.test(doc.sliceString(node.from, node.to));
+          // The #s also show while the cursor is on the heading's line, so its level can be seen and changed.
+          const show = empty || lineTouched(node.from);
           for (let c = node.node.firstChild; c; c = c.nextSibling) {
-            if (c.name === 'HeaderMark') c.from === node.from ? hideWithSpace(c.from, c.to, empty) : hideMark(c.from, c.to, empty);
+            if (c.name === 'HeaderMark') c.from === node.from ? hideWithSpace(c.from, c.to, show) : hideMark(c.from, c.to, show);
           }
         } else if (/^SetextHeading[12]$/.test(n)) {
           const level = +n.slice(-1);
