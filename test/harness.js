@@ -25,7 +25,17 @@ app.quit = () => { if (quitAllowed) realQuit(); };
 const answers = { save: null, message: 1 };
 dialog.showSaveDialog = async () => (answers.save ? { canceled: false, filePath: answers.save } : { canceled: true });
 dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] });
-dialog.showMessageBoxSync = () => answers.message;
+// answers.delay makes the prompt take that many milliseconds, as a person would: the real one
+// blocks the main process while it is up, and what happens around a quit depends on that.
+dialog.showMessageBoxSync = () => { if (answers.delay) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, answers.delay); return answers.message; };
+// With LITERAL_KEEP, every write of the window list is logged beside it, to see what a quit wrote and when.
+if (process.env.LITERAL_KEEP) {
+  const write = fs.writeFileSync;
+  fs.writeFileSync = (file, data, ...rest) => {
+    if (String(file).endsWith('state.json')) { try { fs.appendFileSync(path.join(tmp, 'writes.log'), `${JSON.parse(data).windows.map((w) => path.basename(w.file || 'untitled')).join(',')}\n`); } catch {} }
+    return write(file, data, ...rest);
+  };
+}
 const handedToOS = [];
 shell.openPath = async (p) => { handedToOS.push(p); return ''; };
 shell.openExternal = async (u) => { handedToOS.push(u); };

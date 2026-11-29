@@ -59,9 +59,45 @@ function persistNow(states) {
 }
 // The quit was called off (Cancel, or a save that failed): what is open now is the truth again.
 function endQuit() {
+  quitConfirmed = false;
   if (!quitStates) return;
   quitStates = null;
   persist();
+}
+
+// Quitting with unsaved windows: every one of them is asked about first, before any window
+// closes. Electron's own order is to close windows one by one and stop at the first that
+// objects, which meant a Cancel came after the windows in front of it had already gone, and a
+// quit that resumed after a Save started over with only the windows that were left.
+let quitConfirmed = false, confirmingQuit = false;
+function askToSave(win, rec) {
+  return dialog.showMessageBoxSync(win, {
+    type: 'warning',
+    buttons: ['Save', "Don't Save", 'Cancel'],
+    defaultId: 0,
+    cancelId: 2,
+    message: `${path.basename(rec.state.file || 'Untitled')} has unsaved changes.`,
+    detail: 'Save before closing?',
+  });
+}
+async function confirmQuit() {
+  if (confirmingQuit) return;
+  confirmingQuit = true;
+  const discard = [];
+  try {
+    for (const [win, rec] of [...windows]) {
+      if (!rec.dirty || win.isDestroyed()) continue;
+      win.show();
+      const choice = askToSave(win, rec);
+      if (choice === 2) return;
+      if (choice === 1) { discard.push(rec); continue; }   // still unsaved if the quit is cancelled further on
+      const saved = await new Promise((resolve) => { rec.saveWaiter = resolve; win.webContents.send('menu', 'save'); });
+      if (!saved) return;   // the save was cancelled or failed: stay open
+    }
+    for (const rec of discard) rec.dirty = false;
+    quitConfirmed = true;
+    app.quit();
+  } finally { confirmingQuit = false; }
 }
 
 // File > Open Recent. Kept here and in state.json, not left to macOS: its own list for the app
@@ -154,14 +190,7 @@ function createWindow(initial = {}) {
     e.preventDefault();
     const wasQuitting = quitting;
     quitting = false;   // a prevented close cancels the quit; we restart it below if the user didn't cancel
-    const choice = dialog.showMessageBoxSync(win, {
-      type: 'warning',
-      buttons: ['Save', "Don't Save", 'Cancel'],
-      defaultId: 0,
-      cancelId: 2,
-      message: `${path.basename(rec.state.file || 'Untitled')} has unsaved changes.`,
-      detail: 'Save before closing?',
-    });
+    const choice = askToSave(win, rec);
     if (choice === 0) {
       rec.closeAfterSave = true;
       rec.quitAfterClose = wasQuitting;
@@ -407,12 +436,18 @@ ipcMain.handle('set-dirty', (e, isDirty, file) => {
 ipcMain.handle('watch-file', (e, file) => { const win = winOf(e.sender), rec = windows.get(win); if (rec) watchFile(win, rec, file); });
 ipcMain.on('saved', (e) => {
   const win = winOf(e.sender), rec = windows.get(win);
+  if (rec && rec.saveWaiter) { const done = rec.saveWaiter; rec.saveWaiter = null; rec.dirty = false; done(true); return; }   // a quit is waiting on this save
   if (!rec || !rec.closeAfterSave) return;
   rec.closeAfterSave = false; rec.dirty = false;
   win.destroy();
   if (rec.quitAfterClose) app.quit();
 });
-ipcMain.on('save-cancelled', (e) => { const rec = recOf(e.sender); if (rec) { rec.closeAfterSave = false; rec.quitAfterClose = false; } endQuit(); });
+ipcMain.on('save-cancelled', (e) => {
+  const rec = recOf(e.sender);
+  if (rec && rec.saveWaiter) { const done = rec.saveWaiter; rec.saveWaiter = null; done(false); }
+  if (rec) { rec.closeAfterSave = false; rec.quitAfterClose = false; }
+  endQuit();
+});
 ipcMain.handle('reveal', (_e, file) => { if (file) shell.showItemInFolder(file); });
 // Rename a file or folder in place. Returns null on success, otherwise a message for the
 // status bar. Every window is told, so one that has the file open (or a file inside the
@@ -496,7 +531,8 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (!windows.size) createWindow(loadState().windows[0] || {}); });
 });
 
-app.on('before-quit', () => {
+app.on('before-quit', (e) => {
+  if (!quitConfirmed && [...windows.values()].some((r) => r.dirty)) { e.preventDefault(); confirmQuit(); return; }
   // Fires again when a quit resumes after a Save prompt; the list from the first time is kept
   // (and rewritten, since a Save As in between changes a window's file).
   if (!quitStates) quitStates = [...windows.values()].map((r) => r.state);
