@@ -12,7 +12,12 @@ module.exports = async (t) => {
   const key = async (k, mods = []) => {
     if (real) {
       try { return await t.key(k, mods); }
-      catch (e) { if (!/not allowed/.test(e.message)) throw e; real = false; console.log('note  macOS does not allow this run to press keys; choosing the menu items by accelerator instead'); }
+      catch (e) {
+        // Refused by macOS, or another app is in front (a key is never sent to another app).
+        if (!/not allowed|not frontmost/.test(e.message)) throw e;
+        real = false;
+        console.log(`note  real key presses are not possible (${/not allowed/.test(e.message) ? 'macOS has not given permission' : 'another app is in front'}); choosing the menu items by accelerator instead`);
+      }
     }
     if (!mods.length) { win.webContents.sendInputEvent({ type: 'char', keyCode: k }); return wait(150); }
     return t.accel(`${mods.includes('shift') ? 'Shift+' : ''}${mods.includes('option') ? 'Alt+' : ''}CmdOrCtrl+${k.toUpperCase()}`);
