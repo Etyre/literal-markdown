@@ -35,7 +35,7 @@ The Find panel (⌘F) is the only text input besides the document itself. Its se
 | `test/harness.js` | End-to-end test driver: runs the real app hidden, with its own data folder, and gives the checks helpers to type, use the menu, open files and read the result. |
 | `test/scenarios.js` | The end-to-end checks, one block per bug that has been fixed. Add to it with every fix. |
 | `test/focused.js` | The checks that need a visible window in front: every menu shortcut, real typing, mouse clicks, ⌘-click. Run by `npm run test:focused`. |
-| `test/quit-check.js`, `test/quit-scenario.js` | Opens three windows, one unsaved, quits for real, and checks the saved state still lists all three and the recent list. |
+| `test/quit-check.js`, `test/quit-scenario.js`, `test/launch-scenario.js` | Checks on what the app leaves after really quitting and what a launch makes of what it finds: unsaved windows at quit, a cancelled quit, a damaged state file, a file missing at launch, three files opened at once. |
 | `test/merge-fuzz.mjs` | 40,000 random three-way merges and conflict rewrites against `src/merge.js`. |
 | `package.json` | Scripts (`build`, `start`, `test`, `package`, `install-app`), electron-builder config (app id, product name, Markdown file associations), dependencies. |
 | `package-lock.json` | Locked dependency versions. |
@@ -50,12 +50,13 @@ The Find panel (⌘F) is the only text input besides the document itself. Its se
 | What | Where |
 |---|---|
 | Installed app | `/Applications/Literal.app` (copied from `dist/mac-arm64/Literal.app` by `npm run install-app`) |
-| State (open windows, files, folders, sidebar, Rendered/Raw, Check Spelling) | `~/Library/Application Support/literal-markdown/state.json` |
+| State (open windows, files, folders, sidebar, Rendered/Raw, Check Spelling, Open Recent) | `~/Library/Application Support/literal-markdown/state.json`, with the previous version beside it as `state.json.bak` |
+| The same for the development build (`npm start`) | `~/Library/Application Support/literal-markdown-dev/` |
 | Find-panel draft | `localStorage` key `literal.find`, stored by Chromium under `~/Library/Application Support/literal-markdown/Local Storage/` |
 | Logs | None. It is a foreground app; errors appear in View > Toggle Developer Tools. |
 | Default-app registration | Launch Services, per user (see Settings that matter) |
 
-The folder is named `literal-markdown` (the `name` in `package.json`), not `Literal`, and the development build (`npm start`) and the installed app share it.
+The folder is named `literal-markdown` (the `name` in `package.json`), not `Literal`. The development build uses `literal-markdown-dev`, so running it never touches the installed app's windows. Only one copy runs per folder: a second launch hands its file to the first and exits.
 
 ## Common tasks
 
@@ -85,7 +86,7 @@ PNG and quits, which proves the whole build, open and render path end to end.
 npm run build && npx electron . path/to/test.md --screenshot=/tmp/literal.png && open /tmp/literal.png
 ```
 
-Quit Literal.app first: the development build shares `state.json` with it (see Gotchas).
+Literal.app can stay open: the development build has its own state folder.
 
 To see what the app is holding in state: `cat ~/Library/Application\ Support/literal-markdown/state.json`.
 
@@ -168,6 +169,15 @@ Line endings: a file that uses CRLF throughout is edited as usual and saved back
 
 ## Gotchas learned
 
+- **The window list has several ways to shrink, found by a deliberate hunt after the one above.** Each is closed in `main.js` and most have a check in `test/quit-check.js`:
+  - A `state.json` that does not parse was read as "no windows" and then overwritten. It is now written to a temporary file and renamed, the previous version is kept as `.bak` and used if the main file is bad, and a bad file is moved aside as `state.json.corrupt-<time>`.
+  - A file that could not be read at launch (volume not mounted, not yet downloaded) made its window forget it for good. The window now keeps the path and tries again next launch.
+  - Text typed while a Save was being written was treated as saved, and the window closed. `saved` no longer clears the unsaved flag; the renderer's own `set-dirty` message is the truth.
+  - A quit waiting on a window that had crashed or closed waited for ever, and ⌘Q did nothing for the rest of the session.
+  - A quit left half-done could leave `quitStates` set, freezing the saved list. `persist()` now drops it when nothing is waiting to resume the quit.
+  - Three files opened together into one empty window all went to that window; only the last opened.
+  - An untitled last window saved on its way out was recorded as empty.
+- **A test of quitting needs slow answers.** The harness's Save prompt can block for `answers.delay` milliseconds; with instant answers the original bug never shows.
 - **Quitting with two unsaved windows used to forget every other window** (found 2026-11-29, when one window of several came back). Electron closes windows one by one and stops at the first that asks to save. The old code answered Save by saving, closing that window and calling `app.quit()` again, and that second quit wrote the window list afresh, from the windows still open: by then only the second unsaved one. It needed the person's pause at the prompt to happen (an instant answer in a test did not show it), and two files saved seven seconds apart at the moment of the quit were the clue. Now every unsaved window is asked about before anything closes (`confirmQuit` in `main.js`), a cancelled quit closes nothing, and a quit only ever writes the window list taken when it began (`quitStates`). `test/quit-check.js` quits for real with slow answers; `writes.log` in its folder lists every window list written.
 - **macOS's recent-documents list for the app starts again after each reinstall.** Seen twice on 2026-11-29: after `npm run install-app` the list held only the files of the windows restored at that launch, and a file opened minutes earlier under the previous install was gone. The dev build's list (same Electron, never re-signed) holds its full ten, so the ad hoc re-signing that `install-app` does is the likely reason; that was not proved. Open Recent is therefore our own list in `state.json`.
 - **A rule in `styles.css` that sets padding on a line class loses to the editor theme's `.cm-line { padding: 0 }`** unless its selector is longer. `.lm-quote`'s padding had never applied: quoted text sat directly on its bar. The quote rule is written `.cm-editor .cm-content .lm-quote`.
@@ -188,7 +198,7 @@ Line endings: a file that uses CRLF throughout is edited as usual and saved back
 - **A test harness can run beside the installed app** by calling `app.setPath('userData', …)` before `require('../main.js')`, pushing `--screenshot=` onto `process.argv` (main.js then keeps the window hidden) and replacing `app.quit` and the `dialog` functions. A real modal dialog, or a drag simulated through the debugger, hangs the run with nothing on screen.
 - **Save As must tell the main process the new path** (`setState({ file })`), or the next launch reopens the old file and File > Open cannot find the window that has the new one.
 - **A program that overwrites the file can undo edits of yours that were already on disk.** The reopened-conflict protection covers only the lines inside a conflict. When a conflict is written to the file, your other unsaved edits go with it; an agent that then writes back a stale copy of the whole file reverts those like any other saved text, and Literal follows the disk. Agents that refuse to write a file changed since they read it (Claude Code does) don't do this.
-- **The development build and the installed app share state.** Electron names the user-data folder after `package.json`'s `name` (`literal-markdown`), not the product name, so `npm start` and `/Applications/Literal.app` both read and write the same `state.json`. Running `npm start` or the `--screenshot` test while Literal.app is open makes the second instance restore all of the first one's windows and then overwrite the state file when it quits. Quit Literal first.
+- **The development build and the installed app used to share `state.json`**, because Electron names the user-data folder after `package.json`'s `name`. A dev run or the `--screenshot` aid restored all of the installed app's windows and, quitting last, wrote the list back without anything opened since. `main.js` now moves an unpackaged run to `literal-markdown-dev` and takes a single-instance lock.
 - **Rebuilding does not update the running app.** `npm run build` only writes `out/renderer.js`; the installed app runs from its own `app.asar`. Changes to any file, including `package.json`'s `fileAssociations`, reach `/Applications/Literal.app` only after `npm run install-app`, which deletes and replaces the bundle, so do not run it while Literal is open. Whether the installed copy has the document types can be checked with `grep -c CFBundleDocumentTypes /Applications/Literal.app/Contents/Info.plist`.
 - **Never put a vertical margin on anything inside a `.cm-line`, including line classes like `.lm-h2`.** CodeMirror's
   height map measures each line's box and knows nothing about margins, so a margin above headings made every click

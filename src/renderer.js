@@ -1571,8 +1571,11 @@ async function boot() {
     // saving it would damage it. The window forgets it, so it counts as empty and is reused.
     const kind = await api.probeFile(st.file);
     if (kind === 'dir') { await loadFolder(st.file); api.setState({ file: null }); }
+    // A file that is simply not there right now (a volume not mounted, a download not finished)
+    // is not forgotten: the window keeps it and the next launch tries again.
+    else if (kind === 'missing') { notOpened(st.file, kind); api.fileUnavailable(); }
     else if (kind !== 'text') { notOpened(st.file, kind); api.setState({ file: null }); }
-    else { try { await loadFile(st.file); } catch (err) { notOpened(st.file); api.setState({ file: null }); } }
+    else { try { await loadFile(st.file); } catch (err) { notOpened(st.file); api.fileUnavailable(); } }
   }
   updateOutline();
   view.focus();

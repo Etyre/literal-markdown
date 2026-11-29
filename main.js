@@ -11,6 +11,23 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, shell, screen } = require('el
 const fs = require('fs');
 const path = require('path');
 
+// The development build (`npm start`) keeps its own state: sharing the installed app's folder
+// meant a dev run restored all of its windows and overwrote its window list on quitting.
+if (!app.isPackaged && app.getPath('userData') === path.join(app.getPath('appData'), app.getName())) {
+  app.setPath('userData', path.join(app.getPath('appData'), 'literal-markdown-dev'));
+}
+// One running copy per state folder. A second one would restore the same windows and, on
+// quitting last, write the list without whatever the first had opened since. It hands its
+// file to the first and leaves before touching anything.
+const firstInstance = app.requestSingleInstanceLock();
+if (!firstInstance) app.exit(0);
+app.on('second-instance', (_e, argv, cwd) => {
+  const arg = argv.slice(app.isPackaged ? 1 : 2).find((a) => !a.startsWith('-'));
+  if (arg) openPath(path.resolve(cwd, arg));
+  const w = focusedWindow();
+  if (w) { if (w.isMinimized()) w.restore(); w.focus(); }
+});
+
 // Every window is an independent document: its own file, folder tree, dirty flag and
 // file watcher. `windows` maps each BrowserWindow to that record. The saved state lists
 // every open window so all of them come back on the next launch.
@@ -26,25 +43,42 @@ const winOf = (sender) => BrowserWindow.fromWebContents(sender);
 const focusedWindow = () => BrowserWindow.getFocusedWindow() || [...windows.keys()][0] || null;
 
 // ---------- persisted state ----------
+// The window list is the one thing here that cannot be rebuilt, so the file is never left
+// half-written: it is written beside itself and renamed into place, and the copy it replaces
+// is kept as state.json.bak. A file that does not parse is not treated as "no windows" (the
+// next save would then make that true): the backup is used, and the bad file is moved aside.
 const statePath = () => path.join(app.getPath('userData'), 'state.json');
 function loadState() {
-  let st = {};
-  try { st = JSON.parse(fs.readFileSync(statePath(), 'utf8')); } catch {}
+  let st = null;
+  for (const file of [statePath(), `${statePath()}.bak`]) {
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }   // not there: a first launch
+    try { st = JSON.parse(text); if (st && typeof st === 'object') break; st = null; } catch {}
+    console.error(`${file} could not be read as state; it is kept as a .corrupt file`);
+    try { fs.renameSync(file, `${file}.corrupt-${Date.now()}`); } catch {}
+  }
+  st = st || {};
   // Older versions saved a single window at the top level.
   if (!Array.isArray(st.windows)) {
     const { file, folder, expanded, sidebarHidden } = st;
     st.windows = file || folder ? [{ file, folder, expanded, sidebarHidden }] : [];
   }
+  st.windows = st.windows.filter((w) => w && typeof w === 'object');
   return st;
 }
 let persistTimer = null;
 // The windows as they were when a quit began. A quit closes windows one at a time, and an
 // unsaved one stops to ask; while it waits, the others go on closing. Anything saved in that
 // stretch would list only the windows still open, so until the quit finishes or is called off
-// this list is the only one written. (Without it, quitting with one unsaved window reopened
-// just that window next time.)
+// this list is the only one written. (Without it, quitting with two unsaved windows reopened
+// just one window next time.)
 let quitStates = null;
+let quitResuming = false;   // the next before-quit continues the quit that quitStates belongs to
+// A quit that neither finished nor was called off must not leave the list frozen for the rest
+// of the session: with nothing waiting to resume it, it is over.
+function quitPending() { return quitting || quitResuming || confirmingQuit || [...windows.values()].some((r) => r.closeAfterSave && r.quitAfterClose); }
 function persist() {
+  if (quitStates && !quitPending()) quitStates = null;
   if (quitting || quitStates) return;
   clearTimeout(persistTimer);
   persistTimer = setTimeout(persistNow, 200);
@@ -55,11 +89,18 @@ function persistNow(states) {
   // Never write an empty window list: the last window's state is what the next launch restores.
   if (!list.length) return;
   const st = { raw: globalRaw, spell: globalSpell, lineNumbers: globalLineNumbers, recent, windows: list };
-  try { fs.writeFileSync(statePath(), JSON.stringify(st)); } catch {}
+  const file = statePath(), tmp = `${file}.tmp`;
+  try {
+    const fd = fs.openSync(tmp, 'w');
+    try { fs.writeSync(fd, JSON.stringify(st)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try { fs.copyFileSync(file, `${file}.bak`); } catch {}   // nothing to back up on the first write
+    fs.renameSync(tmp, file);
+  } catch (err) { console.error('could not save state.json', err); }
 }
 // The quit was called off (Cancel, or a save that failed): what is open now is the truth again.
 function endQuit() {
-  quitConfirmed = false;
+  quitDiscard.clear();
+  quitResuming = false;
   if (!quitStates) return;
   quitStates = null;
   persist();
@@ -69,7 +110,12 @@ function endQuit() {
 // closes. Electron's own order is to close windows one by one and stop at the first that
 // objects, which meant a Cancel came after the windows in front of it had already gone, and a
 // quit that resumed after a Save started over with only the windows that were left.
-let quitConfirmed = false, confirmingQuit = false;
+// The asking goes round until no window is unsaved except those answered Don't Save, so one
+// that is typed in while another's Save panel is up is asked about too, still before anything
+// closes.
+let confirmingQuit = false;
+const quitDiscard = new Set();   // records answered Don't Save during this quit
+const needsAsking = () => [...windows].find(([w, r]) => r.dirty && !quitDiscard.has(r) && !w.isDestroyed());
 function askToSave(win, rec) {
   return dialog.showMessageBoxSync(win, {
     type: 'warning',
@@ -83,21 +129,26 @@ function askToSave(win, rec) {
 async function confirmQuit() {
   if (confirmingQuit) return;
   confirmingQuit = true;
-  const discard = [];
+  let go = false;
   try {
-    for (const [win, rec] of [...windows]) {
-      if (!rec.dirty || win.isDestroyed()) continue;
+    for (let next = needsAsking(); next; next = needsAsking()) {
+      const [win, rec] = next;
       win.show();
       const choice = askToSave(win, rec);
-      if (choice === 2) return;
-      if (choice === 1) { discard.push(rec); continue; }   // still unsaved if the quit is cancelled further on
+      if (choice === 2) { quitDiscard.clear(); return; }
+      if (choice === 1) { quitDiscard.add(rec); continue; }   // still unsaved if the quit is cancelled further on
       const saved = await new Promise((resolve) => { rec.saveWaiter = resolve; win.webContents.send('menu', 'save'); });
-      if (!saved) return;   // the save was cancelled or failed: stay open
+      if (!saved) { quitDiscard.clear(); return; }   // the save was cancelled or failed, or the window went: stay open
     }
-    for (const rec of discard) rec.dirty = false;
-    quitConfirmed = true;
-    app.quit();
+    go = true;
   } finally { confirmingQuit = false; }
+  if (go) app.quit();
+}
+// A window that will never report back (closed, or its page crashed) must not leave a quit
+// waiting on it for ever: that locked ⌘Q out for the rest of the session.
+function giveUpOn(rec) {
+  if (rec.saveWaiter) { const done = rec.saveWaiter; rec.saveWaiter = null; done(false); }
+  if (rec.closeAfterSave) { rec.closeAfterSave = false; rec.quitAfterClose = false; endQuit(); }
 }
 
 // File > Open Recent. Kept here and in state.json, not left to macOS: its own list for the app
@@ -115,6 +166,8 @@ function noteRecent(p) {
 // ---------- windows ----------
 function createWindow(initial = {}) {
   const state = { file: null, folder: null, expanded: [], sidebarHidden: false, outlineHidden: false, ...initial };
+  const b = state.bounds;
+  if (b && ![b.width, b.height].every((n) => Number.isFinite(n) && n > 0)) delete state.bounds;   // a damaged entry
   // A new window opens offset from the focused one so it is obviously a second window.
   let bounds = state.bounds;
   if (!bounds) {
@@ -143,7 +196,7 @@ function createWindow(initial = {}) {
       sandbox: true,
     },
   });
-  const rec = { state, dirty: false, watcher: null, closeAfterSave: false, quitAfterClose: false, pendingOpen: null };
+  const rec = { state, dirty: false, watcher: null, closeAfterSave: false, quitAfterClose: false, pendingOpen: null, restoredFile: state.file };
   windows.set(win, rec);
   win.loadFile(path.join(__dirname, 'src', 'index.html'));
 
@@ -193,20 +246,28 @@ function createWindow(initial = {}) {
     const choice = askToSave(win, rec);
     if (choice === 0) {
       rec.closeAfterSave = true;
-      rec.quitAfterClose = wasQuitting;
+      rec.quitAfterClose = wasQuitting || !!rec.quitAfterClose;   // kept if this is a second asking within the same quit
       win.webContents.send('menu', 'save');
     } else if (choice === 1) {
       rec.dirty = false;
       win.destroy();
-      if (wasQuitting) app.quit();
-    } else endQuit();
+      if (wasQuitting || rec.quitAfterClose) { quitResuming = true; app.quit(); }
+    } else { rec.quitAfterClose = false; endQuit(); }
   });
   win.on('closed', () => {
     stopWatching(rec);
     windows.delete(win);
+    quitDiscard.delete(rec);
+    giveUpOn(rec);
     if (!quitting && windows.size > 0) persist();
+    // The last window went without the `close` handler having written it (several closed in
+    // one go): it is still what the next launch should bring back.
+    else if (!quitting && !quitStates && !windows.size) persistNow([rec.state]);
     else clearTimeout(persistTimer);
   });
+  // Nothing can be saved from a page that has died; do not keep asking about it.
+  win.webContents.on('render-process-gone', () => { rec.dirty = false; giveUpOn(rec); });
+  win.on('unresponsive', () => giveUpOn(rec));
   return win;
 }
 
@@ -215,10 +276,14 @@ function createWindow(initial = {}) {
 function openPath(file) {
   let isDir = false;
   try { isDir = fs.statSync(file).isDirectory(); } catch {}
-  for (const [w, r] of windows) if ((isDir ? r.state.folder : r.state.file) === file) { w.focus(); return w; }
+  // (A window whose file could not be loaded at launch still remembers it, but shows nothing.)
+  for (const [w, r] of windows) if (!r.unloaded && (isDir ? r.state.folder : r.state.file) === file) { w.focus(); return w; }
   const focused = focusedWindow();
   const rec = focused && windows.get(focused);
-  if (rec && !rec.state.file && !rec.dirty) {
+  if (rec && (!rec.state.file || rec.unloaded) && !rec.dirty && !rec.claimed) {
+    // Claimed at once: three files opened together each used to see the same empty window and
+    // all go to it, so only the last one opened.
+    rec.claimed = true;
     if (focused.webContents.isLoading()) rec.pendingOpen = file;
     else focused.webContents.send('open-path', file);
     focused.focus();
@@ -423,7 +488,12 @@ ipcMain.handle('set-state', (e, patch) => {
   if (raw !== undefined) globalRaw = !!raw;
   const rec = recOf(e.sender);
   if (rec) Object.assign(rec.state, rest);
-  if (rest.file) noteRecent(rest.file);   // File > Open Recent
+  if (rec && 'file' in rest) { rec.unloaded = false; rec.claimed = false; }
+  // File > Open Recent. Not for a window reporting the file it was restored with at launch:
+  // that reshuffled the list on every start.
+  const restored = rec && rec.restoredFile === rest.file && recent.includes(rest.file);
+  if (rec) rec.restoredFile = null;
+  if (rest.file && !restored) noteRecent(rest.file);
   persist();
 });
 ipcMain.handle('set-dirty', (e, isDirty, file) => {
@@ -434,13 +504,25 @@ ipcMain.handle('set-dirty', (e, isDirty, file) => {
   if (file) win.setRepresentedFilename(file);
 });
 ipcMain.handle('watch-file', (e, file) => { const win = winOf(e.sender), rec = windows.get(win); if (rec) watchFile(win, rec, file); });
+// The renderer has saved. `rec.dirty` is not touched here: its own set-dirty message came first
+// and is the truth. If something was typed while the file was being written the window is
+// still unsaved, and must be asked about again, not closed.
 ipcMain.on('saved', (e) => {
   const win = winOf(e.sender), rec = windows.get(win);
-  if (rec && rec.saveWaiter) { const done = rec.saveWaiter; rec.saveWaiter = null; rec.dirty = false; done(true); return; }   // a quit is waiting on this save
+  if (rec && rec.saveWaiter) {   // a quit is waiting on this save; it looks at rec.dirty itself
+    const done = rec.saveWaiter;
+    rec.saveWaiter = null; rec.closeAfterSave = false; rec.quitAfterClose = false;
+    done(true);
+    return;
+  }
   if (!rec || !rec.closeAfterSave) return;
-  rec.closeAfterSave = false; rec.dirty = false;
+  rec.closeAfterSave = false;
+  if (rec.dirty) { win.close(); return; }   // asks again; quitAfterClose is carried over
+  // The last window, saved under a new name on its way out: the list written when it began to
+  // close has it as untitled.
+  if (!quitStates && windows.size === 1) persistNow();
   win.destroy();
-  if (rec.quitAfterClose) app.quit();
+  if (rec.quitAfterClose) { quitResuming = true; app.quit(); }
 });
 ipcMain.on('save-cancelled', (e) => {
   const rec = recOf(e.sender);
@@ -484,9 +566,14 @@ ipcMain.handle('sidebar-menu', (e, file, isDir) => new Promise((resolve) => {
 // Only web and mail links leave the app: a document must not be able to launch a program by
 // carrying a file: or custom-scheme link.
 function openExternal(url) { if (/^(https?|mailto):/i.test(String(url))) shell.openExternal(url); }
+// The window's file could not be read at launch (a volume not mounted yet, a file not yet
+// downloaded). The window keeps it, so the next launch tries again; until then it counts as
+// an empty window that the next file opened may use.
+ipcMain.handle('file-unavailable', (e) => { const rec = recOf(e.sender); if (rec) rec.unloaded = true; });
 ipcMain.handle('open-external', (_e, url) => openExternal(url));
 ipcMain.handle('dialog-open-folder', async (e) => {
   const r = await dialog.showOpenDialog(winOf(e.sender), { properties: ['openDirectory'] });
+  if (!r.canceled && r.filePaths[0]) noteRecent(r.filePaths[0]);
   return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.handle('dialog-save-as', async (e, defaultPath) => {
@@ -504,11 +591,12 @@ ipcMain.handle('confirm-discard', (e) => {
 // ---------- app lifecycle ----------
 app.on('open-file', (e, file) => {
   e.preventDefault();
-  if (app.isReady() && windows.size) openPath(file);
+  if (app.isReady()) openPath(file);   // with no window left it makes one
   else pendingOpenPaths.push(file);
 });
 
 app.whenReady().then(() => {
+  if (!firstInstance) return;
   // The packaged app gets its icon from the bundle; `npm start` would otherwise show Electron's.
   if (!app.isPackaged && app.dock) app.dock.setIcon(path.join(__dirname, 'build', 'icon.png'));
   const st = loadState();
@@ -521,7 +609,8 @@ app.whenReady().then(() => {
   if (arg) pendingOpenPaths.push(path.resolve(arg));
   // Every window from last time comes back; files asked for at launch go to their own window
   // unless one of the restored windows already shows them.
-  for (const w of st.windows) createWindow(w);
+  // One bad entry must not stop the windows after it from coming back.
+  for (const w of st.windows) { try { createWindow(w); } catch (err) { console.error('could not restore a window', err); } }
   for (const file of pendingOpenPaths) {
     if (![...windows.values()].some((r) => r.state.file === file)) createWindow({ file });
     else openPath(file);
@@ -532,10 +621,14 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', (e) => {
-  if (!quitConfirmed && [...windows.values()].some((r) => r.dirty)) { e.preventDefault(); confirmQuit(); return; }
-  // Fires again when a quit resumes after a Save prompt; the list from the first time is kept
-  // (and rewritten, since a Save As in between changes a window's file).
-  if (!quitStates) quitStates = [...windows.values()].map((r) => r.state);
+  if (needsAsking()) { e.preventDefault(); confirmQuit(); return; }
+  for (const rec of quitDiscard) rec.dirty = false;
+  quitDiscard.clear();
+  // Fires again when a quit resumes after a Save prompt from a window's own close; then the
+  // list from the first time is kept (and rewritten, since a Save As in between changes a
+  // window's file). Any other quit starts from the windows open now.
+  if (!quitStates || !quitResuming) quitStates = [...windows.values()].map((r) => r.state);
+  quitResuming = false;
   persistNow(quitStates);
   quitting = true;
 });

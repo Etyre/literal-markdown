@@ -9,10 +9,11 @@ const fs = require('fs'), os = require('os'), path = require('path');
 // LITERAL_KEEP=/some/dir uses that folder and leaves it behind, for a check made after the app has gone (test/quit-check.js).
 const tmp = process.env.LITERAL_KEEP || fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'literal-test-'));
 const userData = path.join(tmp, 'user-data'), files = path.join(tmp, 'files');
-fs.mkdirSync(files);
-fs.mkdirSync(userData);
+fs.mkdirSync(files, { recursive: true });
+fs.mkdirSync(userData, { recursive: true });
 // A window saved on a display that does not exist, to check it is brought back on screen.
-fs.writeFileSync(path.join(userData, 'state.json'), JSON.stringify({ windows: [{ bounds: { x: 90000, y: 90000, width: 1100, height: 760 } }] }));
+// (test/quit-check.js puts its own state files there first, to test what a launch makes of them.)
+if (!fs.existsSync(path.join(userData, 'state.json'))) fs.writeFileSync(path.join(userData, 'state.json'), JSON.stringify({ windows: [{ bounds: { x: 90000, y: 90000, width: 1100, height: 760 } }] }));
 app.setPath('userData', userData);
 // main.js keeps a window hidden when it sees --screenshot, and quits 1.5 s later: we want the
 // first and not the second.
