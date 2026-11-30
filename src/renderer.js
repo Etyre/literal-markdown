@@ -13,6 +13,7 @@ import { search, searchKeymap, openSearchPanel, closeSearchPanel, searchPanelOpe
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, ensureSyntaxTree, indentUnit } from '@codemirror/language';
 import { merge3, keepDroppedSides, joinTouching, isConflictMarker, CONFLICT_START } from './merge.js';
+import { prefixOf, cellAt, parseTable, formatTable, emptyTable, rowsFromText, addRow, removeRow } from './table.js';
 
 const api = window.literal;
 const INDENT = '  ';
@@ -630,6 +631,146 @@ function selectedLines(state) {
   return lines;
 }
 
+// ---- Tables. The table under the cursor is read into rows of cells (table.js), changed, and
+// written back whole with its columns lined up; every command here is that one move.
+
+// The table the selection is inside, or null: its range in the document, its cells, and the
+// row and column the cursor is in. The delimiter line (`| --- |`) counts as the header row.
+function tableAt(state) {
+  const sel = state.selection.main;
+  const tree = ensureSyntaxTree(state, Math.min(state.doc.length, sel.to + 2000), 50) || syntaxTree(state);
+  let node = null;
+  // Also from the end of the line: the cursor may be in the indentation or `>` before the table.
+  for (const [pos, side] of [[sel.head, -1], [sel.head, 1], [state.doc.lineAt(sel.head).to, -1]]) {
+    for (let n = tree.resolveInner(pos, side); n && !node; n = n.parent) if (n.name === 'Table') node = n;
+  }
+  if (!node) return null;
+  const first = state.doc.lineAt(node.from), last = state.doc.lineAt(node.to);
+  if (sel.from < first.from || sel.to > last.to) return null;   // the first line's own prefix counts as in the table
+  // Where each row's text starts on its line, from the parser: it knows a quote's `>` from a
+  // cell that happens to start with one.
+  const starts = new Map();
+  for (let ch = node.firstChild; ch; ch = ch.nextSibling) {
+    if (!/^Table(Header|Delimiter|Row)$/.test(ch.name)) continue;   // a quoted table's `>` marks are children too
+    const n = state.doc.lineAt(ch.from).number;
+    if (!starts.has(n)) starts.set(n, ch.from);
+  }
+  const lines = [], prefixLens = [];
+  for (let n = first.number; n <= last.number; n++) {
+    const l = state.doc.line(n);
+    if (n === first.number) { lines.push(state.doc.sliceString(node.from, l.to)); prefixLens.push(0); continue; }
+    lines.push(l.text);
+    prefixLens.push(starts.has(n) ? starts.get(n) - l.from : /^[ \t]*/.exec(l.text)[0].length);
+  }
+  const model = parseTable(lines, prefixLens);
+  if (!model) return null;
+  const line = state.doc.lineAt(sel.head), at = line.number - first.number;
+  const start = at === 0 ? node.from : line.from + prefixLens[at];
+  const col = Math.min(model.align.length - 1, cellAt(state.doc.sliceString(start, line.to), Math.max(0, sel.head - start)));
+  return { from: node.from, to: last.to, model, row: at <= 1 ? 0 : at - 1, col, onDelimiter: at === 1 };
+}
+// Write the table back and put the selection on one cell's text.
+function setTable(view, t, row, col) {
+  const { lines, cells } = formatTable(t.model);
+  const text = lines.join('\n');
+  const c = cells[row][col];
+  const lineStart = t.from + lines.slice(0, c.line).reduce((sum, l) => sum + l.length + 1, 0);
+  const same = view.state.doc.sliceString(t.from, t.to) === text;
+  view.dispatch({ changes: same ? undefined : { from: t.from, to: t.to, insert: text }, selection: { anchor: lineStart + c.from, head: lineStart + c.to }, annotations: ONE_UNDO, scrollIntoView: true, userEvent: same ? 'select' : 'input' });
+  return true;
+}
+// Tab and Shift-Tab: the next or previous cell, with its text selected. Tab in the last cell
+// adds a row.
+function tableTab(view, dir) {
+  const t = tableAt(view.state);
+  if (!t) return false;
+  const n = t.model.align.length;
+  let i = t.row * n + (t.onDelimiter ? (dir > 0 ? n - 1 : 0) : t.col) + dir;
+  if (i < 0) i = 0;
+  if (i >= t.model.rows.length * n) addRow(t.model, t.model.rows.length);
+  return setTable(view, t, Math.floor(i / n), i % n);
+}
+// Enter: the same column of the row below, adding a row at the end. Enter on an empty last
+// row removes it and leaves the table, as it does for an empty list item. Leaving means a
+// blank line and then the cursor: a line directly under a table is read as one more row.
+function tableEnter(view) {
+  const t = tableAt(view.state);
+  if (!t) return false;
+  const rows = t.model.rows, doc = view.state.doc;
+  if (t.row === rows.length - 1 && t.row > 0 && rows[t.row].every((c) => !c)) {
+    const prefix = removeRow(t.model, t.row);
+    let to = t.to;
+    const next = doc.lineAt(t.to).number + 1;
+    if (next <= doc.lines && !/[^ \t>]/.test(doc.line(next).text)) to = doc.line(next).to;   // a blank line already there is reused
+    const text = `${formatTable(t.model).lines.join('\n')}\n${prefix.trimEnd()}\n${prefix}`;
+    view.dispatch({ changes: { from: t.from, to, insert: text }, selection: { anchor: t.from + text.length }, annotations: ONE_UNDO, scrollIntoView: true, userEvent: 'input' });
+    return true;
+  }
+  if (t.row === rows.length - 1) addRow(t.model, rows.length);
+  return setTable(view, t, t.row + 1, t.col);
+}
+// The Format > Table commands that change the table under the cursor.
+function editTable(view, cmd) {
+  const t = tableAt(view.state);
+  if (!t) { notice('Put the cursor in a table first'); return; }
+  const { rows, align } = t.model;
+  let { row, col } = t;
+  if (cmd === 'row-above' || cmd === 'row-below') {
+    row = Math.max(1, cmd === 'row-above' && !t.onDelimiter ? row : row + 1);   // nothing goes above the header
+    addRow(t.model, row);
+  } else if (cmd === 'col-left' || cmd === 'col-right') {
+    if (cmd === 'col-right') col++;
+    for (const r of rows) r.splice(col, 0, '');
+    align.splice(col, 0, '');
+  } else if (cmd === 'delete-row') {
+    if (row === 0) { notice('The header row cannot be deleted'); return; }
+    removeRow(t.model, row);
+    row = Math.min(row, rows.length - 1);
+  } else if (cmd === 'delete-col') {
+    if (align.length === 1) { notice('A table needs at least one column'); return; }
+    for (const r of rows) r.splice(col, 1);
+    align.splice(col, 1);
+    col = Math.min(col, align.length - 1);
+  } else if (cmd === 'align-left' || cmd === 'align-center' || cmd === 'align-right') {
+    const to = cmd.slice(6);
+    align[col] = align[col] === to ? '' : to;
+  }
+  setTable(view, t, row, col);
+}
+// Format > Table > Insert Table. On an empty line the table goes there, otherwise below the
+// current line, with a blank line either side where the neighbours are not blank (a table
+// touching a paragraph is read as part of it). Selected lines that are already a grid
+// (tab-separated, or the same number of commas on each) become the table.
+function insertTable(view) {
+  const state = view.state, sel = state.selection.main;
+  if (tableAt(state)) { notice('The cursor is already in a table'); return; }
+  const firstLine = state.doc.lineAt(sel.from);
+  let lastLine = state.doc.lineAt(sel.to);
+  if (!sel.empty && sel.to === lastLine.from && lastLine.number > firstLine.number) lastLine = state.doc.line(lastLine.number - 1);
+  for (let n = firstLine.number; n <= lastLine.number; n++) if (inCode(state, state.doc.line(n))) { notice('A table cannot go inside a code block'); return; }
+  // Inside a quote the table's lines carry the quote's marker.
+  let quote = (/^[ \t]*(?:>[ \t]?)+/.exec((sel.empty ? lastLine : firstLine).text) || [''])[0];
+  if (quote && !/[ \t]$/.test(quote)) quote += ' ';
+  const body = (l) => l.text.slice(prefixOf(l.text).length);
+  const blank = (l) => !body(l).trim();
+  const grid = sel.empty ? null : rowsFromText(Array.from({ length: lastLine.number - firstLine.number + 1 }, (_, i) => body(state.doc.line(firstLine.number + i))).join('\n'));
+  const model = grid ? { prefixes: Array(grid.length).fill(quote), rows: grid, align: [] } : emptyTable(3, 2, quote);
+  const { lines, cells } = formatTable(model);
+  const replace = grid || (sel.empty && blank(lastLine));   // these lines become the table
+  const from = replace ? (grid ? firstLine.from : lastLine.from) : lastLine.to, to = lastLine.to;
+  const before = replace ? (firstLine.number > 1 ? state.doc.line((grid ? firstLine : lastLine).number - 1) : null) : lastLine;
+  const after = lastLine.number < state.doc.lines ? state.doc.line(lastLine.number + 1) : null;
+  const gap = quote.trimEnd();
+  let lead = replace ? '' : '\n';
+  if (before && !blank(before)) lead += `${gap}\n`;
+  const text = `${lead}${quote}${lines.join('\n')}${after && !blank(after) ? `\n${gap}` : ''}`;
+  const tableFrom = from + lead.length + quote.length;
+  const c = cells[0][0];
+  const selection = grid ? { anchor: tableFrom + lines.join('\n').length } : { anchor: tableFrom + c.from, head: tableFrom + c.to };
+  view.dispatch({ changes: { from, to, insert: text }, selection, annotations: ONE_UNDO, scrollIntoView: true, userEvent: 'input' });
+  view.focus();
+}
+
 // Tab. CodeMirror's own indentMore also indents blank lines inside the selection, which is how
 // whitespace-only lines get made; this leaves them alone unless the blank line is all there is.
 function indentLines(view) {
@@ -920,7 +1061,7 @@ function makeState(text) {
       emptyPair,
       removeAbandonedPair,
       keymap.of([
-        { key: 'Enter', run: insertNewline },
+        { key: 'Enter', run: (v) => tableEnter(v) || insertNewline(v) },
         // Ctrl-b / Ctrl-i alongside the menu's ⌘B / ⌘I (listed before defaultKeymap, which binds Ctrl-b to cursor-left on macOS).
         // The menu's ⌘B / ⌘I / ⌘/ are bound here too: CodeMirror's defaultKeymap gives Mod-i to
         // selectParentSyntax (which selected the whole paragraph) and Mod-/ to toggleComment, and a key
@@ -930,8 +1071,9 @@ function makeState(text) {
         { key: 'Mod-/', run: () => { toggleRaw(); return true; } },
         { key: 'Ctrl-b', run: (v) => { toggleWrap(v, '**'); return true; } },
         { key: 'Ctrl-i', run: (v) => { toggleWrap(v, '_'); return true; } },
-        { key: 'Tab', run: indentLines },
-        { key: 'Shift-Tab', run: indentLess },
+        // In a table Tab moves between cells; everywhere else it indents.
+        { key: 'Tab', run: (v) => tableTab(v, 1) || indentLines(v) },
+        { key: 'Shift-Tab', run: (v) => tableTab(v, -1) || indentLess(v) },
         // Before searchKeymap, whose Mod-f only ever opens. The scope makes it work from the panel's own fields.
         { key: 'Mod-f', run: toggleFind, scope: 'editor search-panel' },
         // ⌘] like Tab (CodeMirror's own would indent blank lines); ⌘[ is its indentLess already.
@@ -1602,6 +1744,7 @@ async function boot() {
       case 'code': if (!inField()) toggleWrap(view, '`'); return;
       case 'link': if (!inField()) insertLink(view); return;
       case 'bullet': case 'number': case 'task': if (!inField()) toggleList(view, cmd); return;
+      case 'table-insert': if (!inField()) insertTable(view); return;
       case 'indent': if (!inField()) indentLines(view); return;
       case 'outdent': if (!inField()) indentLess(view); return;
       case 'find-next': findNext(view); return;
@@ -1609,7 +1752,11 @@ async function boot() {
       case 'toggle-sidebar': setSidebar($('sidebar').classList.contains('hidden')); return;
       case 'toggle-outline': setOutline($('outline').classList.contains('hidden')); return;
       case 'toggle-raw': return toggleRaw();
-      default: if (/^heading-[0-6]$/.test(cmd) && !inField()) setHeading(view, Number(cmd.slice(-1))); return;
+      default:
+        if (inField()) return;
+        if (/^heading-[0-6]$/.test(cmd)) setHeading(view, Number(cmd.slice(-1)));
+        else if (cmd.startsWith('table-')) editTable(view, cmd.slice(6));
+        return;
     }
   });
   // A path routed here by the main process. It can arrive while the saved folder and file are

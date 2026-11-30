@@ -8,7 +8,7 @@
   "scripts": {
     "build": "esbuild src/renderer.js --bundle --format=iife --platform=browser --outfile=out/renderer.js --log-level=warning",
     "start": "npm run build && electron .",
-    "test": "npm run build && node test/merge-fuzz.mjs 2>/dev/null && electron test/harness.js && node test/quit-check.js",
+    "test": "npm run build && node test/merge-fuzz.mjs 2>/dev/null && node test/table-check.mjs 2>/dev/null && electron test/harness.js && node test/quit-check.js",
     "test:focused": "npm run build && LITERAL_FOCUSED=1 electron test/harness.js",
     "icon": "electron build/make-icon.js",
     "package": "npm run build && electron-builder --mac --dir",
