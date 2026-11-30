@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('literal', {
   notifySaved: () => ipcRenderer.send('saved'),
   notifySaveCancelled: () => ipcRenderer.send('save-cancelled'),
   onMenu: (cb) => ipcRenderer.on('menu', (_e, cmd) => cb(cmd)),
+  onFollowLink: (cb) => ipcRenderer.on('follow-link', (_e, url) => cb(url)),
   onOpenPath: (cb) => ipcRenderer.on('open-path', (_e, file) => cb(file)),
   onFileChanged: (cb) => ipcRenderer.on('file-changed', (_e, file) => cb(file)),
   onPathRenamed: (cb) => ipcRenderer.on('path-renamed', (_e, from, to) => cb(from, to)),

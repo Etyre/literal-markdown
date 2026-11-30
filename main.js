@@ -226,14 +226,22 @@ function createWindow(initial = {}) {
     }
   });
 
-  // Right-click on a misspelled word: the spellchecker's suggestions, then Add to Dictionary.
-  win.webContents.on('context-menu', (_e, params) => {
-    if (!params.misspelledWord) return;
-    const items = params.dictionarySuggestions.length
-      ? params.dictionarySuggestions.map((s) => ({ label: s, click: () => win.webContents.replaceMisspelling(s) }))
-      : [{ label: 'No Guesses Found', enabled: false }];
-    items.push({ type: 'separator' }, { label: 'Add to Dictionary', click: () => win.webContents.session.addWordToSpellCheckerDictionary(params.misspelledWord) });
-    Menu.buildFromTemplate(items).popup({ window: win });
+  // Right-click: Open Link on a link, and on a misspelled word the spellchecker's suggestions,
+  // then Add to Dictionary. The page knows whether the click was on a link (renderer.js).
+  win.webContents.on('context-menu', async (_e, params) => {
+    let link = null;
+    try { link = await win.webContents.executeJavaScript('window.literalContextLink ? window.literalContextLink() : null'); } catch {}
+    if (win.isDestroyed()) return;
+    const items = [];
+    if (link) items.push({ label: 'Open Link', click: () => { if (!win.isDestroyed()) win.webContents.send('follow-link', link); } });
+    if (params.misspelledWord) {
+      if (items.length) items.push({ type: 'separator' });
+      if (params.dictionarySuggestions.length) for (const s of params.dictionarySuggestions) items.push({ label: s, click: () => win.webContents.replaceMisspelling(s) });
+      else items.push({ label: 'No Guesses Found', enabled: false });
+      items.push({ type: 'separator' }, { label: 'Add to Dictionary', click: () => win.webContents.session.addWordToSpellCheckerDictionary(params.misspelledWord) });
+    }
+    // At the click, not wherever the pointer has drifted to while the page was asked.
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win, x: params.x, y: params.y });
   });
 
   // Links in the editor open in the browser, never inside the app.

@@ -39,6 +39,9 @@ if (process.env.LITERAL_KEEP) {
   };
 }
 const handedToOS = [];
+// A right-click menu is recorded instead of shown: a real one would appear on screen and wait.
+const popups = [];
+Menu.prototype.popup = function () { popups.push(this); };
 shell.openPath = async (p) => { handedToOS.push(p); return ''; };
 shell.openExternal = async (u) => { handedToOS.push(u); };
 
@@ -74,7 +77,7 @@ app.on('browser-window-created', (_e, win) => {
     const ev = (js) => win.webContents.executeJavaScript(js);
     let failed = 0, passed = 0;
     const t = {
-      win, ev, wait, fs, path, files, userData, answers, handedToOS,
+      win, ev, wait, fs, path, files, userData, answers, handedToOS, popups,
       quitForReal: () => { quitAllowed = true; realQuit(); },
       doc: () => ev('literalView.state.doc.toString()'),
       setDoc: (text, anchor = 0, head = anchor) => ev(`(() => { const v = literalView; v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: ${JSON.stringify(text)} }, selection: { anchor: ${anchor}, head: ${head} } }); })()`),

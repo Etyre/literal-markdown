@@ -318,14 +318,97 @@ module.exports = async (t) => {
   const links = `${files}/sub/links.md`;
   fs.writeFileSync(links, 'go [there](deep/other%20file.md#x) or [bad](file:///System/Applications/Calculator.app)\n');
   await open(links);
-  await ev(`document.querySelectorAll('.cm-content .lm-link')[1].dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }))`); await wait(300);
+  await ev(`(() => { const el = document.querySelectorAll('.cm-content .lm-link')[1], b = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true, clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 })); })()`); await wait(300);
   check('a file: link is not handed to the OS', t.handedToOS.length, 0);
-  await ev(`document.querySelectorAll('.cm-content .lm-link')[0].dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }))`); await wait(700);
+  await ev(`(() => { const el = document.querySelectorAll('.cm-content .lm-link')[0], b = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true, clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 })); })()`); await wait(700);
   check('a relative link opens that file here', await text('#status-file'), `${files}/sub/deep/other file.md`);
+
+  // ---- Double-click and right-click on a link
+  // A mouse event of the given type on the character at a document position.
+  const mouse = (type, pos, dx = 2) => ev(`(() => { const c = literalView.coordsAtPos(${pos}), x = c.left + ${dx}, y = (c.top + c.bottom) / 2, el = document.elementFromPoint(x, y); const send = (type, detail) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, detail })); if ('${type}' === 'dblclick') { send('mousedown', 1); send('mouseup', 1); send('mousedown', 2); send('mouseup', 2); send('dblclick', 2); } else send('${type}', 1); })()`);
+  // Real presses at a fixed point of the window: where the character at pos is now.
+  const pointOf = (pos) => ev(`(() => { const c = literalView.coordsAtPos(${pos}); return { x: Math.round(c.left + 3), y: Math.round((c.top + c.bottom) / 2) }; })()`);
+  const press = async (at, clickCount, types = ['mouseDown', 'mouseUp']) => { for (const type of types) t.win.webContents.sendInputEvent({ type, x: at.x, y: at.y, button: 'left', clickCount }); await wait(250); };
+  const rightClick = async (pos, params = {}) => { t.popups.length = 0; await mouse('contextmenu', pos); t.win.webContents.emit('context-menu', {}, { misspelledWord: '', dictionarySuggestions: [], ...params }); await wait(200); return t.popups.length ? t.popups[0].items.map((i) => i.type === 'separator' ? '-' : i.label) : null; };
+  const linkDoc = 'see [site](https://example.com/a) and [TODO] plain https://bare.example/x word\n\nend';
+  await setDoc(linkDoc, linkDoc.length); await wait(400);
+  t.handedToOS.length = 0;
+  await mouse('dblclick', 6); await wait(200);
+  check('double-click on a link opens it', t.handedToOS, ['https://example.com/a']);
+  await mouse('dblclick', 40); await mouse('dblclick', 46); await mouse('dblclick', 74); await wait(200);
+  check('double-click on [TODO] or a plain word opens nothing', t.handedToOS.length, 1);
+  await mouse('dblclick', 60); await wait(200);
+  check('double-click on a bare web address opens it', t.handedToOS[1], 'https://bare.example/x');
+  await select(6); await wait(300);
+  await mouse('dblclick', 20); await wait(200);
+  check('double-click on the address in the parentheses opens nothing', t.handedToOS.length, 2);
+  await mouse('dblclick', 6); await wait(200);
+  check('double-click on the text still opens it while the markup is showing', t.handedToOS.length, 3);
+  await select(linkDoc.length); await wait(300);
+  check('right-click on a link offers Open Link', await rightClick(6), ['Open Link']);
+  t.popups[0].items[0].click(); await wait(300);
+  check('Open Link opens it', t.handedToOS[3], 'https://example.com/a');
+  check('right-click on a plain word shows no menu', await rightClick(46), null);
+  check('right-click on a misspelled link shows both', await rightClick(6, { misspelledWord: 'site', dictionarySuggestions: ['sight'] }), ['Open Link', '-', 'sight', '-', 'Add to Dictionary']);
+  check('right-click on a misspelled plain word shows only spelling', await rightClick(46, { misspelledWord: 'plain', dictionarySuggestions: [] }), ['No Guesses Found', '-', 'Add to Dictionary']);
+  await ev(`document.getElementById('mode-raw').click()`); await wait(300);
+  await mouse('dblclick', 6); await mouse('dblclick', 20); await wait(200);
+  check('in Raw, double-click on the text opens it and on the address does not', t.handedToOS.length, 5);
+  check('in Raw, right-click on the address offers Open Link', await rightClick(20), ['Open Link']);
+  await ev(`document.getElementById('mode-rendered').click()`); await wait(300);
+  // The same with real mouse presses: the first click puts the cursor in the link, which
+  // shows its brackets and moves the text under the pointer before the second click lands.
+  await setDoc(linkDoc, linkDoc.length); await wait(400);
+  t.handedToOS.length = 0;
+  await t.click('.cm-content .lm-link', { clickCount: 1 }); await t.click('.cm-content .lm-link', { clickCount: 2 });
+  check('a real double-click on a link opens it', t.handedToOS, ['https://example.com/a']);
+  // The first press moves the cursor out of the first link, its address hides, and the
+  // second link slides under the pointer. The word that was pressed is what counts.
+  const slide = 'x [aaa](https://long.example/abc) some plain words here and more [bbb](https://b.example) tail\n\nend';
+  await setDoc(slide, 4); await wait(400);
+  t.handedToOS.length = 0;
+  let at = await pointOf(slide.indexOf('here')); await press(at, 1); await press(at, 2);
+  check('a double-click on a plain word opens nothing when a link slides under the pointer', t.handedToOS, []);
+  const drag = 'one two [site](https://drag.example) three four\n\nend';
+  await setDoc(drag, drag.length); await wait(400);
+  at = await pointOf(1); const to = await pointOf(10);
+  await press(at, 1); await press(at, 2, ['mouseDown']);
+  t.win.webContents.sendInputEvent({ type: 'mouseMove', x: to.x, y: to.y, button: 'left' }); await wait(200);
+  await press(to, 2, ['mouseUp']);
+  check('a double-click dragged onto a link opens nothing', t.handedToOS, []);
+
+  fs.writeFileSync(`${files}/sub/pic.png`, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'));
+  fs.writeFileSync(`${files}/sub/tool.bin`, Buffer.from([0, 1, 2, 0, 255]));
+  const odd = 'p ![alt](pic.png) [prog](tool.bin) [abs](/bin/ls) [f](file:///etc/hosts) www.bare.example [![b](pic.png)](https://badge.example) z\n\n[lab]: https://def.example\n\nhttps://last.example\n';
+  await open(links);   // pic.png and tool.bin are beside this file
+  await setDoc(odd, odd.length); await wait(500);
+  await ev(`document.getElementById('mode-raw').click()`); await wait(300);
+  await mouse('dblclick', odd.indexOf('pic.png')); await mouse('dblclick', odd.indexOf('alt')); await wait(300);
+  check('an image is not a link: double-click opens nothing', t.handedToOS, []);
+  check('and right-click on it shows no menu', await rightClick(odd.indexOf('pic.png')), null);
+  await mouse('dblclick', odd.indexOf('prog')); await mouse('dblclick', odd.indexOf('abs')); await wait(500);
+  check('a link to a program or a file that is not text is not handed to the OS', t.handedToOS, []);
+  check('and says so', await text('#status-notice'), 'Link not followed: ls is not a text document');
+  check('a file: link gets no Open Link', await rightClick(odd.indexOf('[f]') + 1), null);
+  await mouse('dblclick', odd.indexOf('www')); await wait(200);
+  check('a www address opens as https', t.handedToOS, ['https://www.bare.example']);
+  await mouse('dblclick', odd.indexOf('def.example')); await wait(200);
+  check('double-click on the address of a link definition opens nothing', t.handedToOS.length, 1);
+  check('right-click on it offers Open Link', await rightClick(odd.indexOf('def.example')), ['Open Link']);
+  await mouse('dblclick', odd.length - 2, 14); await wait(200);
+  check('double-click in the space after a line ending in an address opens nothing', t.handedToOS.length, 1);
+  await mouse('dblclick', odd.length - 3); await wait(200);
+  check('double-click on its last letter opens it', t.handedToOS[1], 'https://last.example');
+  await ev(`document.getElementById('mode-rendered').click()`); await wait(300);
+  await select(odd.length); await wait(400);
+  t.handedToOS.length = 0;
+  await ev(`(() => { const el = document.querySelectorAll('.cm-content .lm-image')[1], b = el.getBoundingClientRect(); const o = { bubbles: true, cancelable: true, clientX: b.left + b.width / 2, clientY: b.top + b.height / 2, button: 0 }; el.dispatchEvent(new MouseEvent('mousedown', { ...o, detail: 1 })); (document.elementFromPoint(o.clientX, o.clientY) || document.body).dispatchEvent(new MouseEvent('dblclick', { ...o, detail: 2 })); })()`); await wait(300);
+  check('double-click on an image inside a link opens the link', t.handedToOS, ['https://badge.example']);
+  await setDoc('', 0); await wait(300);
 
   const latin = `${files}/latin.txt`; fs.writeFileSync(latin, Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
   await open(latin);
-  check('a file that is not UTF-8 is not opened in the editor', [await text('#status-file'), await text('#status-notice')], [`${files}/sub/deep/other file.md`, 'Not opened: latin.txt is not UTF-8 text']);
+  check('a file that is not UTF-8 is not opened in the editor', [await text('#status-file'), await text('#status-notice')], [links, 'Not opened: latin.txt is not UTF-8 text']);
 
   fs.writeFileSync(`${files}/sub/made-by-agent.md`, 'x');
   await ev(`window.dispatchEvent(new Event('focus'))`); await wait(400);

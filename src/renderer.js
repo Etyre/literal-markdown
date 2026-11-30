@@ -845,6 +845,7 @@ let spellOn = true;
 const gutter = new Compartment();
 let lineNumbersOn = false;
 let view;
+let pressed = null;   // the link under the first press of a possible double-click
 
 // Fonts and the active line are set here rather than in styles.css because
 // CodeMirror's base theme would otherwise win on specificity.
@@ -957,23 +958,53 @@ function makeState(text) {
           return true;
         },
         click(e) {
-          const a = e.target.closest && e.target.closest('.lm-link');
-          if (a && (e.metaKey || e.ctrlKey)) {
-            const url = linkUrlAt(view.posAtDOM(a));
-            if (url) { followLink(url); return true; }
+          if (!(e.metaKey || e.ctrlKey)) return false;
+          const link = linkAtPoint(e.clientX, e.clientY, e.target);
+          if (link) { followLink(link.url); return true; }
+          return false;
+        },
+        // A double-click on a link's text opens it. The link is looked up at the first press,
+        // not here: that press puts the cursor somewhere, which can show or hide markup and
+        // slide a different link under the pointer before the second press lands.
+        mousedown(e) {
+          if (e.button !== 0) { pressed = null; return false; }
+          if (e.detail <= 1) {
+            const link = e.shiftKey || e.altKey || e.metaKey || e.ctrlKey ? null : linkAtPoint(e.clientX, e.clientY, e.target);
+            pressed = link && !link.onAddress ? { url: link.url, x: e.clientX, y: e.clientY } : null;
           }
           return false;
+        },
+        dblclick(e) {
+          const p = pressed;
+          pressed = null;
+          // A pointer that has moved is a drag to select by word, not a double-click.
+          if (!p || Math.abs(e.clientX - p.x) > 4 || Math.abs(e.clientY - p.y) > 4) return false;
+          followLink(p.url);
+          return true;
         },
       }),
     ],
   }));
 }
 
-// ⌘-click on a link. Web and mail links go to the browser; a link with no scheme is a path
+// ⌘-click, double-click or Open Link from the right-click menu. Web and mail links go to the browser; a link with no scheme is a path
 // relative to this file and opens here like a click in the sidebar. Anything else is ignored:
 // handing an arbitrary scheme from a document to the OS can launch programs.
-function followLink(url) {
+// `www.example.com` and a bare mail address are drawn as links without a scheme.
+function fullUrl(url) {
   url = url.trim().replace(/^<|>$/g, '');
+  if (/^www\./i.test(url)) return `https://${url}`;
+  if (/^[^\s/:@]+@[^\s/:@]+\.[^\s/:@]+$/.test(url)) return `mailto:${url}`;
+  return url;
+}
+// Whether followLink would do anything with it, so that a link that leads nowhere is not offered.
+function canFollow(url) {
+  url = fullUrl(url);
+  if (/^(https?|mailto):/i.test(url)) return true;
+  return !/^[a-z][a-z0-9+.-]*:/i.test(url) && !!current.file && !!url.replace(/#.*$/, '');
+}
+function followLink(url) {
+  url = fullUrl(url);
   if (/^(https?|mailto):/i.test(url)) { api.openExternal(url); return; }
   if (/^[a-z][a-z0-9+.-]*:/i.test(url) || !current.file) return;
   let rel = url.replace(/#.*$/, '');
@@ -984,18 +1015,64 @@ function followLink(url) {
     if (seg === '..') { if (parts.length > 1) parts.pop(); }
     else if (seg && seg !== '.') parts.push(seg);
   }
-  openFile(parts.join('/'));
+  openLinked(parts.join('/'));
+}
+// A path from a link opens only as a document in this window. openFile hands anything that is
+// not text to the OS, which is right for a row the person picked in the sidebar and wrong for
+// a link: a document could point at a program, and macOS would run it.
+async function openLinked(file) {
+  if (file === current.file) return;
+  const kind = await api.probeFile(file);
+  const name = file.split('/').pop();
+  if (kind === 'text') return openFile(file);
+  notice(kind === 'missing' ? `Link not followed: ${name} does not exist` : kind === 'encoding' ? `Not opened: ${name} is not UTF-8 text` : `Link not followed: ${name} is not a text document`);
 }
 
+// The link that the character at a document position belongs to: its address, and whether
+// the character is in the address rather than the text (the part in parentheses, or a
+// `[label]: address` definition). A Link above wins over a URL inside it, so
+// `[https://a.example](https://b.example)` leads to b from anywhere. An image's source is
+// not a link, but an image inside a link belongs to that link.
 function linkUrlAt(pos) {
-  const tree = syntaxTree(view.state);
-  let node = tree.resolveInner(pos, 1);
-  for (let n = node; n; n = n.parent) {
-    if (n.name === 'Link') return linkTarget(view.state, n);   // through its definition, for `[text][label]`
-    if (n.name === 'Autolink' || n.name === 'URL') return view.state.doc.sliceString(n.from, n.to).replace(/^<|>$/g, '');
+  let bare = null, image = false, def = false;
+  for (let n = syntaxTree(view.state).resolveInner(pos, 1); n; n = n.parent) {
+    if (n.name === 'Link') {
+      const url = linkTarget(view.state, n);
+      if (url) return { url, onAddress: pos >= linkParts(n).textTo };
+      break;
+    }
+    if (n.name === 'Image') image = true;
+    if (n.name === 'LinkReference') def = true;
+    if (!bare && (n.name === 'Autolink' || n.name === 'URL')) bare = view.state.doc.sliceString(n.from, n.to).replace(/^<|>$/g, '');
   }
-  return null;
+  return bare && !image ? { url: bare, onAddress: def } : null;
 }
+// The link under a point of the window, or null; only one that followLink can follow.
+// posAtCoords answers with the nearest position even for a point in the empty space beside
+// or below the text, so the point must be inside the box of a character next to it.
+function linkAtPoint(x, y, target) {
+  if (!target || !target.closest || !target.closest('.cm-content')) return null;
+  let link = null;
+  const img = target.closest('.lm-image');
+  if (img) link = linkUrlAt(view.posAtDOM(img));
+  else {
+    const pos = view.posAtCoords({ x, y });
+    if (pos == null) return null;
+    for (const p of [pos, pos - 1]) {
+      const box = p >= 0 && p < view.state.doc.length ? view.coordsForChar(p) : null;
+      if (box && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) { link = linkUrlAt(p); break; }
+    }
+  }
+  return link && canFollow(link.url) ? link : null;
+}
+// The link that was just right-clicked. The main process builds the right-click menu and asks
+// for this; the page's contextmenu event always comes first.
+let contextLink = null;
+document.addEventListener('contextmenu', (e) => {
+  const link = view && linkAtPoint(e.clientX, e.clientY, e.target);
+  contextLink = link ? link.url : null;
+}, true);
+window.literalContextLink = () => { const url = contextLink; contextLink = null; return url; };
 
 // =====================================================================
 // Files, sidebar, status
@@ -1540,6 +1617,7 @@ async function boot() {
   let openedFromOS = false, booted;
   const ready = new Promise((resolve) => { booted = resolve; });
   // Main is told when the path has been dealt with, opened or not: it holds this window for the path until then.
+  api.onFollowLink((url) => followLink(url));
   api.onOpenPath((file) => { openedFromOS = true; ready.then(() => openFile(file)).catch((err) => notOpened(file)).finally(() => api.openSettled()); });
   api.onFileChanged((file) => { if (file === current.file) mergeFromDisk(file); });
   api.onPathRenamed(onPathRenamed);
