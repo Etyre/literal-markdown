@@ -1001,6 +1001,18 @@ const theme = EditorView.theme({
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--fg)', borderLeftWidth: '2px' },
   '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground': { backgroundColor: 'var(--selection)' },
   '.cm-panels': { backgroundColor: 'var(--sidebar-bg)', color: 'var(--fg)' },
+  // The Find panel's fields and buttons. CodeMirror's own are a light gradient and a white
+  // field in every colour scheme, and they inherit this theme's text colour: in dark mode
+  // that was pale text on pale buttons.
+  '.cm-panels.cm-panels-bottom': { borderTop: '1px solid var(--faint)' },
+  '.cm-panel.cm-search': { padding: '6px 10px 8px', fontFamily: 'var(--prose-font)', fontSize: '13px' },
+  '.cm-panel.cm-search label': { color: 'var(--fg)', fontSize: '13px' },
+  '.cm-textfield': { backgroundColor: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--guide)', borderRadius: '4px', fontSize: '13px', padding: '3px 6px' },
+  '.cm-textfield::placeholder': { color: 'var(--muted)', opacity: '1' },
+  '.cm-textfield:focus': { outline: '2px solid var(--accent)', outlineOffset: '-1px' },
+  '.cm-button': { backgroundImage: 'none', backgroundColor: 'var(--code-bg)', color: 'var(--fg)', border: '1px solid var(--guide)', borderRadius: '4px', fontSize: '13px', padding: '3px 10px' },
+  '.cm-button:active': { backgroundImage: 'none', backgroundColor: 'var(--faint)' },
+  '.cm-panel.cm-search [name=close]': { color: 'var(--fg)', fontSize: '16px' },
   '.cm-searchMatch': { backgroundColor: 'color-mix(in srgb, var(--accent) 25%, transparent)' },
   '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'color-mix(in srgb, var(--accent) 50%, transparent)' },
   '&.raw-mode .cm-scroller': { fontFamily: 'var(--mono-font)', fontSize: '0.9em' },

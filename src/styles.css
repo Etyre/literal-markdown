@@ -22,6 +22,8 @@
     --code-bg: #2a2a27; --guide: #3b3b36; --ws: #4a2c2c;
   }
 }
+/* Checkboxes, scroll bars and other native controls follow the system's light or dark mode. */
+:root { color-scheme: light dark; }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--fg); font-family: var(--prose-font); -webkit-font-smoothing: antialiased; }
