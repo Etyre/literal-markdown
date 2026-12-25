@@ -276,8 +276,8 @@ function createWindow(initial = {}) {
   // Right-click: Open Link on a link, and on a misspelled word the spellchecker's suggestions,
   // then Add to Dictionary. The page knows whether the click was on a link (renderer.js).
   win.webContents.on('context-menu', async (_e, params) => {
-    let link = null;
-    try { link = await win.webContents.executeJavaScript('window.literalContextLink ? window.literalContextLink() : null'); } catch {}
+    let link = null, inDoc = false;
+    try { ({ link, inDoc } = await win.webContents.executeJavaScript('window.literalContext ? window.literalContext() : { link: null, inDoc: false }')); } catch {}
     if (win.isDestroyed()) return;
     const items = [];
     if (link) items.push({ label: link.startsWith('literal-footnote-back:') ? 'Back to the Text' : link.startsWith('literal-footnote:') ? 'Go to Footnote' : 'Open Link', click: () => { if (!win.isDestroyed()) win.webContents.send('follow-link', link); } });
@@ -286,6 +286,13 @@ function createWindow(initial = {}) {
       if (params.dictionarySuggestions.length) for (const s of params.dictionarySuggestions) items.push({ label: s, click: () => win.webContents.replaceMisspelling(s) });
       else items.push({ label: 'No Guesses Found', enabled: false });
       items.push({ type: 'separator' }, { label: 'Add to Dictionary', click: () => win.webContents.session.addWordToSpellCheckerDictionary(params.misspelledWord) });
+    }
+    // The footnote goes at the cursor, which the right-click has just put where it was made
+    // (after the word, if it selected one). On a footnote the menu already has the way to
+    // its other end, and the command would only do the same.
+    if (inDoc && !(link && link.startsWith('literal-footnote'))) {
+      if (items.length) items.push({ type: 'separator' });
+      items.push({ label: 'Insert Footnote', click: () => { if (!win.isDestroyed()) win.webContents.send('menu', 'footnote'); } });
     }
     // At the click, not wherever the pointer has drifted to while the page was asked.
     if (items.length) Menu.buildFromTemplate(items).popup({ window: win, x: params.x, y: params.y });

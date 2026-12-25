@@ -358,7 +358,9 @@ module.exports = async (t) => {
   // Real presses at a fixed point of the window: where the character at pos is now.
   const pointOf = (pos) => ev(`(() => { const c = literalView.coordsAtPos(${pos}); return { x: Math.round(c.left + 3), y: Math.round((c.top + c.bottom) / 2) }; })()`);
   const press = async (at, clickCount, types = ['mouseDown', 'mouseUp']) => { for (const type of types) t.win.webContents.sendInputEvent({ type, x: at.x, y: at.y, button: 'left', clickCount }); await wait(250); };
-  const rightClick = async (pos, params = {}) => { t.popups.length = 0; await mouse('contextmenu', pos); t.win.webContents.emit('context-menu', {}, { misspelledWord: '', dictionarySuggestions: [], ...params }); await wait(200); return t.popups.length ? t.popups[0].items.map((i) => i.type === 'separator' ? '-' : i.label) : null; };
+  const rightClickAll = async (pos, params = {}) => { t.popups.length = 0; await mouse('contextmenu', pos); t.win.webContents.emit('context-menu', {}, { misspelledWord: '', dictionarySuggestions: [], ...params }); await wait(200); return t.popups.length ? t.popups[0].items.map((i) => i.type === 'separator' ? '-' : i.label) : null; };
+  // The same without Insert Footnote, which every right-click in the document ends with.
+  const rightClick = async (pos, params) => { const all = await rightClickAll(pos, params); const rest = all && all[all.length - 1] === 'Insert Footnote' ? all.slice(0, all.length > 1 ? -2 : -1) : all; return rest && rest.length ? rest : null; };
 
   // ---- Footnotes
   const lineText = (n) => ev(`literalView.contentDOM.querySelectorAll('.cm-line')[${n}].textContent`);
@@ -434,6 +436,15 @@ module.exports = async (t) => {
   check('not between the marks of bold or in a table\'s rule', await doc(), 'a `code` **b** c\n\n| a | b |\n|---|---|\n| x | y |');
   await setDoc('Text[^1]\n\n[^1]: note\n', 21); await menu('footnote');
   check('on the empty line under the notes the reference keeps clear of them', await doc(), 'Text[^1]\n\n[^1]: note\n[^2]: \n\n[^2]');
+  await setDoc('hello world\n\nsee [site](https://example.com/a)', 5); await wait(300);
+  check('right-click in the text offers Insert Footnote', await rightClickAll(2), ['Insert Footnote']);
+  t.popups[0].items[0].click(); await wait(300);
+  check('which puts one at the cursor', await doc(), 'hello[^1] world\n\nsee [site](https://example.com/a)\n\n[^1]: ');
+  check('after Open Link on a link, and after the spelling', [await rightClickAll(24), await rightClickAll(12, { misspelledWord: 'world', dictionarySuggestions: ['word'] })], [['Open Link', '-', 'Insert Footnote'], ['word', '-', 'Add to Dictionary', '-', 'Insert Footnote']]);
+  check('not on a footnote, which has its own entry', await rightClickAll(7), ['Go to Footnote']);
+  t.popups.length = 0;
+  await ev(`document.getElementById('outline').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`); win.webContents.emit('context-menu', {}, { misspelledWord: '', dictionarySuggestions: [] }); await wait(200);
+  check('and not outside the document', t.popups.length, 0);
   const SIC = 'A b [sic][^1] and x.\n\n[^1]: one';
   await setDoc(SIC, SIC.length); await wait(400);
   check('a footnote right after bracketed text is still a footnote', [await fnrefs(), await lineText(0)], [['1', '1'], 'A b [sic]1 and x.']);

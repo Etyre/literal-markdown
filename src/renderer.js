@@ -1369,12 +1369,15 @@ function linkAtPoint(x, y, target) {
 }
 // The link that was just right-clicked. The main process builds the right-click menu and asks
 // for this; the page's contextmenu event always comes first.
-let contextLink = null;
+// It also says whether the click was in the document, where Insert Footnote makes sense
+// (the sidebar and the Find field are in the same page).
+let contextLink = null, contextInDoc = false;
 document.addEventListener('contextmenu', (e) => {
   const link = view && linkAtPoint(e.clientX, e.clientY, e.target);
   contextLink = link ? link.url : null;
+  contextInDoc = !!(view && e.target && e.target.closest && e.target.closest('.cm-content'));
 }, true);
-window.literalContextLink = () => { const url = contextLink; contextLink = null; return url; };
+window.literalContext = () => { const c = { link: contextLink, inDoc: contextInDoc }; contextLink = null; contextInDoc = false; return c; };
 
 // =====================================================================
 // Files, sidebar, status
