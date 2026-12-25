@@ -39,11 +39,11 @@ export const footnotes = {
         // Every parser that might want this paragraph is asked about each further line, and
         // the one for link definitions would take `[^1]: word` as soon as a second line came.
         // This one is asked first, and from then on it is the only one.
-        // (That also drops the one that reads `---` under a paragraph as a heading's underline;
-        // under a note it is a rule.)
+        // That also drops the one that reads `---` under a paragraph as a heading's underline,
+        // so the note ends itself there, and at a link definition directly under it.
         nextLine(cx, line, leaf) {
           leaf.parsers.splice(0, leaf.parsers.length, me);
-          return /^(-[ \t]*){3,}$/.test(line.text.slice(line.pos)) ? finish(cx, leaf) : false;
+          return /^((-[ \t]*){3,}$|\[[^\]]+\]:)/.test(line.text.slice(line.pos)) ? finish(cx, leaf) : false;
         },
         finish,
       };
@@ -59,17 +59,27 @@ const numeric = (label) => /^\d+$/.test(label);
 
 // The number each numbered footnote should have: 1, 2, 3 in the order the text first refers
 // to them, then any note nothing refers to. Footnotes with a name (`[^source]`) keep it and
-// are not counted. `refs` and `defs` are `{ label, from }` in document order; `at` is where a
-// new reference is about to be put, and `number` is then the number it gets.
+// are not counted. `refs` and `defs` are in document order, with `label`, `from` and, for a
+// note, its whole range (`start`, `end`); `at` is where a new reference is about to be put,
+// and `number` is then the number it gets.
+// A reference inside a note counts after everything in the text proper, in the order of the
+// notes' own numbers and not of where the notes stand, so that sorting the notes afterwards
+// does not change the answer.
 export function numbering(refs, defs, at = null) {
-  const map = new Map();
+  const map = new Map(), order = [];
   let number = null;
-  const take = (label) => { if (numeric(label) && !map.has(label)) map.set(label, String(map.size + (number === null ? 1 : 2))); };
+  const take = (label) => { if (numeric(label) && !map.has(label)) { map.set(label, String(map.size + (number === null ? 1 : 2))); order.push(label); } };
+  const noteOf = (r) => defs.find((d) => d.start !== undefined && r.from >= d.start && r.from < d.end);
+  const inner = new Map();   // note -> the references inside it
   for (const r of refs) {
+    const d = noteOf(r);
+    if (d) { inner.set(d, [...(inner.get(d) || []), r]); continue; }
     if (at !== null && number === null && r.from >= at) number = map.size + 1;
     take(r.label);
   }
   if (at !== null && number === null) number = map.size + 1;
+  for (let i = 0; i < order.length; i++) for (const d of defs) if (d.label === order[i]) for (const r of inner.get(d) || []) take(r.label);
+  for (const rs of inner.values()) for (const r of rs) take(r.label);
   for (const d of defs) take(d.label);
   return { map, number };
 }
@@ -88,11 +98,13 @@ export function relabel(refs, defs, map) {
 // The same for a whole renumbering, which also puts the numbered notes in order. The notes
 // stay where notes already are: the first place a numbered note stands gets note 1, and so
 // on. Each def carries its label range, the range of the whole note (`start`, `end`) and its
-// `text`. A reference inside a note's text moves with the note, so it is renamed in the
+// `text`. A note that does not start its line (it is in a quote or a list item) is `fixed`:
+// it is renamed where it stands, because its later lines carry the quote's `>` and would
+// take it with them. A reference inside a note's text moves with the note, so it is renamed in the
 // note's text and not by a change of its own (the two would overlap).
 export function renumber(refs, defs, map) {
   const labels = relabel(refs, defs, map);
-  const numbered = defs.filter((d) => map.has(d.label));
+  const numbered = defs.filter((d) => map.has(d.label) && !d.fixed);
   const inNote = (c, d) => c.from >= d.start && c.to <= d.end;
   const changes = labels.filter((c) => !numbered.some((d) => inNote(c, d)));
   const renamed = numbered.map((d, i) => {

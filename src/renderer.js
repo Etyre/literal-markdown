@@ -204,15 +204,24 @@ function linkTarget(state, node) {
 
 // Every footnote reference and note in the document, in order. Each has its `label`, the
 // range of the label (`from`, `to`) and the range of the whole thing (`start`, `end`).
+// The range of a footnote node's label, or null if the node is not a footnote. Besides the
+// two node types footnote.js adds there is a third shape: in `[sic][^1]` the parser has
+// already taken `[^1]` as the label of a link `[sic]` before footnote.js is asked. No link
+// can be called `^1` (its definition would be a note), so such a label is a reference.
+function footnoteLabel(state, n) {
+  if (n.name === 'FootnoteReference' || n.name === 'FootnoteDefinition') { const l = n.getChild('FootnoteLabel'); return l && { from: l.from, to: l.to }; }
+  if (n.name === 'LinkLabel' && n.parent && (n.parent.name === 'Link' || n.parent.name === 'Image') && n.to - n.from <= 200
+    && /^\[\^[^\]\s^]+\]$/.test(state.doc.sliceString(n.from, n.to))) return { from: n.from + 2, to: n.to - 1 };
+  return null;
+}
 const notesCache = new WeakMap();   // per syntax tree, like linkDefs
 function footnoteList(state, tree = syntaxTree(state)) {
   let list = notesCache.get(tree);
   if (!list) {
     list = { refs: [], defs: [] };
     tree.iterate({ enter(n) {
-      if (n.name !== 'FootnoteReference' && n.name !== 'FootnoteDefinition') return;
-      const l = n.node.getChild('FootnoteLabel');
-      if (l) (n.name === 'FootnoteReference' ? list.refs : list.defs).push({ label: state.doc.sliceString(l.from, l.to), from: l.from, to: l.to, start: n.from, end: n.to });
+      const l = footnoteLabel(state, n.node);
+      if (l) (n.name === 'FootnoteDefinition' ? list.defs : list.refs).push({ label: state.doc.sliceString(l.from, l.to), from: l.from, to: l.to, start: n.from, end: n.to });
     } });
     notesCache.set(tree, list);
   }
@@ -338,10 +347,10 @@ function buildDecorations(view) {
             else replace(a, b, hide);
           }
           // Keep descending: bold, italic or code inside the link text get their own marks hidden.
-        } else if (n === 'FootnoteReference' || n === 'FootnoteDefinition') {
+        } else if (n === 'FootnoteReference' || n === 'FootnoteDefinition' || n === 'LinkLabel') {
           // `[^1]` is drawn as a raised 1, in the text and at the start of its note. The
           // brackets come back while the cursor is in them, as a link's do.
-          const label = node.node.getChild('FootnoteLabel');
+          const label = footnoteLabel(state, node.node);
           if (!label) return;
           const def = n === 'FootnoteDefinition';
           const markTo = def ? label.to + 2 : node.to;   // `]:` after a note's label
@@ -860,11 +869,14 @@ function insertFootnote(view) {
   }
   if (inCode(state, doc.lineAt(at))) { notice('A footnote cannot go inside a code block'); return; }
   for (let n = wholeTree(state).resolveInner(at, 0); n; n = n.parent) {
-    if (n.from < at && at < n.to && /^(InlineCode|URL|Autolink|LinkLabel|HTMLTag|Comment)$/.test(n.name)) { notice('A footnote cannot go here'); return; }
+    if (n.from < at && at < n.to && /^(InlineCode|URL|Autolink|LinkLabel|LinkTitle|HTMLTag|HTMLBlock|Comment|CommentBlock|ProcessingInstruction|ProcessingInstructionBlock|EmphasisMark|StrikethroughMark|CodeMark|HeaderMark|TableDelimiter|Escape|Entity)$/.test(n.name)) { notice('A footnote cannot go here'); return; }
   }
   const { map, number } = numbering(refs, defs, at);
   const changes = relabel(refs, defs, map);
-  changes.push({ from: at, insert: `[^${number}]` });
+  // On an empty line directly under a note the reference would read as more of that note.
+  const here = doc.lineAt(at);
+  const underNote = !here.text.trim() && here.number > 1 && defs.some((d) => doc.lineAt(d.end).number === here.number - 1);
+  changes.push({ from: at, insert: `${underNote ? '\n' : ''}[^${number}]` });
   const text = `[^${number}]: `;
   const slot = noteSlot(defs, map, number);
   // A note beside another starts its line the way that one does (inside a quote, say).
@@ -892,7 +904,7 @@ function renumberFootnotes(view) {
   const state = view.state;
   const { refs, defs } = footnoteList(state, wholeTree(state));
   const { map } = numbering(refs, defs);
-  const changes = renumber(refs, defs.map((d) => ({ ...d, text: state.doc.sliceString(d.start, d.end) })), map);
+  const changes = renumber(refs, defs.map((d) => ({ ...d, text: state.doc.sliceString(d.start, d.end), fixed: state.doc.lineAt(d.start).from !== d.start })), map);
   if (!changes.length) { notice(map.size ? 'The footnotes are already in order' : 'There are no numbered footnotes'); return; }
   view.dispatch({ changes, annotations: ONE_UNDO, userEvent: 'input' });
   view.focus();
@@ -1320,8 +1332,9 @@ function linkUrlAt(pos) {
   let bare = null, image = false, def = false;
   for (let n = syntaxTree(view.state).resolveInner(pos, 1); n; n = n.parent) {
     // A footnote: the reference leads to its note, and the number in front of a note back.
-    if (n.name === 'FootnoteReference' || n.name === 'FootnoteDefinition') {
-      const label = n.getChild('FootnoteLabel'), def = n.name === 'FootnoteDefinition';
+    const label = footnoteLabel(view.state, n);
+    if (label || n.name === 'FootnoteDefinition') {
+      const def = n.name === 'FootnoteDefinition';
       if (label && (!def || pos < label.to + 2)) return { url: (def ? FN_BACK : FN_NOTE) + view.state.doc.sliceString(label.from, label.to), onAddress: false };
       if (!def) break;
     }

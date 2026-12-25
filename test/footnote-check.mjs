@@ -101,4 +101,18 @@ const S = 'a[^2] b[^1]\n\n[^1]: one\n[^2]: two';
 l = list(S);
 assert.equal(apply(S, renumber(l.refs, l.defs, numbering(l.refs, l.defs).map)), 'a[^1] b[^2]\n\n[^1]: two\n[^2]: one');
 
+// A footnote referred to only from inside notes: the answer does not depend on where the notes stand.
+const I = 'x[^2]\n\n[^1]: A[^3]\n[^2]: B[^4]\n';
+l = list(I);
+const i1 = apply(I, renumber(l.refs, l.defs, numbering(l.refs, l.defs).map));
+assert.equal(i1, 'x[^1]\n\n[^1]: B[^2]\n[^4]: A[^3]\n');
+l = list(i1);
+assert.deepEqual(renumber(l.refs, l.defs, numbering(l.refs, l.defs).map), []);
+// A fixed note (in a quote) is renamed where it stands and the others are sorted around it.
+const Q = 'a[^2] b[^1] c[^3]\n\n> [^1]: quoted\n> second\n\n[^3]: three\n[^2]: two';
+l = list(Q); l.defs[0].fixed = true;
+assert.equal(apply(Q, renumber(l.refs, l.defs, numbering(l.refs, l.defs).map)), 'a[^1] b[^2] c[^3]\n\n> [^2]: quoted\n> second\n\n[^1]: two\n[^3]: three');
+// A link definition directly under a note is still a link definition.
+assert.deepEqual(names('[^1]: one\n[foo]: http://x.y').filter((n) => /Definition|Reference$/.test(n)), ['FootnoteDefinition', 'LinkReference']);
+
 console.log('footnote checks passed');
