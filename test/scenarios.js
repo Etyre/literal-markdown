@@ -352,6 +352,94 @@ module.exports = async (t) => {
   check('one undo takes a table command back', await doc(), small);
   await setDoc('', 0); await wait(200);
 
+  // ---- Mouse helpers, for footnotes and links
+  // A mouse event of the given type on the character at a document position.
+  const mouse = (type, pos, dx = 2) => ev(`(() => { const c = literalView.coordsAtPos(${pos}), x = c.left + ${dx}, y = (c.top + c.bottom) / 2, el = document.elementFromPoint(x, y); const send = (type, detail) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, detail })); if ('${type}' === 'dblclick') { send('mousedown', 1); send('mouseup', 1); send('mousedown', 2); send('mouseup', 2); send('dblclick', 2); } else send('${type}', 1); })()`);
+  // Real presses at a fixed point of the window: where the character at pos is now.
+  const pointOf = (pos) => ev(`(() => { const c = literalView.coordsAtPos(${pos}); return { x: Math.round(c.left + 3), y: Math.round((c.top + c.bottom) / 2) }; })()`);
+  const press = async (at, clickCount, types = ['mouseDown', 'mouseUp']) => { for (const type of types) t.win.webContents.sendInputEvent({ type, x: at.x, y: at.y, button: 'left', clickCount }); await wait(250); };
+  const rightClick = async (pos, params = {}) => { t.popups.length = 0; await mouse('contextmenu', pos); t.win.webContents.emit('context-menu', {}, { misspelledWord: '', dictionarySuggestions: [], ...params }); await wait(200); return t.popups.length ? t.popups[0].items.map((i) => i.type === 'separator' ? '-' : i.label) : null; };
+
+  // ---- Footnotes
+  const lineText = (n) => ev(`literalView.contentDOM.querySelectorAll('.cm-line')[${n}].textContent`);
+  const fnrefs = () => ev(`[...document.querySelectorAll('.cm-content .lm-fnref')].map((e) => e.textContent)`);
+  const backs = () => ev(`document.querySelectorAll('.cm-content .lm-fnback').length`);
+  const F1 = 'Text[^1] more [TODO].\n\n[^1]: The *note*\n\nend';
+  await setDoc(F1, F1.length); await wait(400);
+  check('a footnote is drawn as a raised number, in the text and on its note', await fnrefs(), ['1', '1']);
+  check('with its brackets hidden', [await lineText(0), await lineText(2)], ['Text1 more [TODO].', '1 The note↩']);
+  await select(6); await wait(300);
+  check('the brackets come back while the cursor is in the reference', await lineText(0), 'Text[^1] more [TODO].');
+  await select(8); await wait(300);
+  check('and not with the cursor just after it', await lineText(0), 'Text1 more [TODO].');
+  await select(25); await wait(300);
+  check('a note shows its marker while the cursor is in the marker', await lineText(2), '[^1]: The note↩');
+  await select(F1.length); await wait(300);
+  // Real presses: the first one shows the brackets and redraws the number, so an event
+  // dispatched on the element found before it would go to an element no longer in the page.
+  const numberAt = await pointOf(6); await press(numberAt, 1); await press(numberAt, 2);
+  check('double-click on the number goes to the note', await head(), 29);
+  await ev(`document.querySelector('.lm-fnback').click()`); await wait(300);
+  check('the arrow after the note goes back to the text', await head(), 8);
+  check('right-click on the number offers Go to Footnote', await rightClick(6), ['Go to Footnote']);
+  t.popups[0].items[0].click(); await wait(300);
+  check('which goes to the note', await head(), 29);
+  await select(F1.length); await wait(300);
+  check('right-click on a note\'s number offers the way back', await rightClick(25), ['Back to the Text']);
+  check('right-click on the note\'s text offers nothing', await rightClick(31), null);
+  check('nothing was handed to the browser', t.handedToOS.filter((u) => /footnote/.test(u)).length, 0);
+  await setDoc('a[^1] b[^x]\n\n[^2]: orphan\n\nend', 0); await wait(400);
+  check('a reference with no note and a note with no reference lead nowhere', [await rightClick(3), await rightClick(15), await backs()], [null, null, 0]);
+  check('and are still drawn as footnotes', await fnrefs(), ['1', 'x', '2']);
+  await setDoc('`[^1]` and\n\n```\n[^1]: code\n```\n\n[^1]: w', 0); await wait(400);
+  check('nothing in code is a footnote, and a one-word note is', await fnrefs(), ['1']);
+  check('Rendered mode is still alive', await ev(`!!document.querySelector('.cm-content .lm-fnref')`), true);
+
+  const F2 = 'a[^1] b c[^2]\n\n[^1]: one\n[^2]: two';
+  await setDoc(F2, 7); await menu('footnote'); await wait(200);
+  check('Insert Footnote numbers the new one by its place and renumbers the rest', await doc(), 'a[^1] b[^2] c[^3]\n\n[^1]: one\n[^2]: \n[^3]: two');
+  check('with the cursor in the new note', await head(), 35);
+  await type('new'); await menu('footnote'); await wait(200);
+  check('the same command in a note goes back to the text', await head(), 11);
+  await menu('footnote'); await wait(200);
+  check('and on a reference goes to its note', [await head(), await doc()], [35, 'a[^1] b[^2] c[^3]\n\n[^1]: one\n[^2]: new\n[^3]: two']);
+  await menu('undo'); await menu('undo');
+  check('one undo takes the whole footnote away', await doc(), F2);
+  await setDoc('hello', 5); await menu('footnote');
+  check('the first footnote starts the notes at the end, after a blank line', [await doc(), await head()], ['hello[^1]\n\n[^1]: ', 17]);
+  await setDoc('hello\n', 5); await menu('footnote');
+  check('a final line break is kept', [await doc(), await head()], ['hello[^1]\n\n[^1]: \n', 17]);
+  await setDoc('hello\n\n', 5); await menu('footnote');
+  check('a blank line already there is used', await doc(), 'hello[^1]\n\n[^1]: \n');
+  await setDoc('', 0); await menu('footnote');
+  check('in an empty document', [await doc(), await head()], ['[^1]\n\n[^1]: ', 12]);
+  await setDoc('hello\n', 6); await menu('footnote');
+  check('with the cursor on the last, empty line', await doc(), 'hello\n[^1]\n\n[^1]: ');
+  await setDoc('a b[^1]\n\n[^1]: one', 1); await menu('footnote');
+  check('before the first footnote, its note goes above the others', [await doc(), await head()], ['a[^1] b[^2]\n\n[^1]: \n[^2]: one', 19]);
+  await setDoc('a[^1] b\n\n> [^1]: one\n\n[^k]: named', 7); await menu('footnote');
+  check('a note beside a quoted note is quoted; a named footnote is left alone', await doc(), 'a[^1] b[^2]\n\n> [^1]: one\n> [^2]: \n\n[^k]: named');
+  await setDoc('a b[^1]\n\n> [^1]: one', 1); await menu('footnote');
+  check('and so is one that goes above it', await doc(), 'a[^1] b[^2]\n\n> [^1]: \n> [^2]: one');
+  await setDoc('hello world', 0, 5); await menu('footnote');
+  check('with a selection the footnote goes after it', await doc(), 'hello[^1] world\n\n[^1]: ');
+  await setDoc('```\ncode\n```', 5); await menu('footnote');
+  check('not in a code block', await doc(), '```\ncode\n```');
+  await setDoc('a `code` b', 5); await menu('footnote');
+  check('not in inline code', await doc(), 'a `code` b');
+  await setDoc('a [x](http://a.example/b) b', 12); await menu('footnote');
+  check('not in an address', await doc(), 'a [x](http://a.example/b) b');
+  const F3 = 'a[^3] b[^1] c[^x]\n\n[^1]: one\n[^x]: named\n[^3]: three, see[^1]\n[^7]: orphan';
+  await setDoc(F3, 0); await menu('footnote-renumber');
+  check('Renumber Footnotes numbers them by place and puts the notes in order', await doc(), 'a[^1] b[^2] c[^x]\n\n[^1]: three, see[^2]\n[^x]: named\n[^2]: one\n[^3]: orphan');
+  await menu('footnote-renumber');
+  check('a second time changes nothing', [await doc(), await text('#status-notice')], ['a[^1] b[^2] c[^x]\n\n[^1]: three, see[^2]\n[^x]: named\n[^2]: one\n[^3]: orphan', 'The footnotes are already in order']);
+  await menu('undo');
+  check('and it is one undo', await doc(), F3);
+  await ev(`document.getElementById('mode-raw').click()`); await wait(300);
+  check('Raw shows the source', [await fnrefs(), await backs()], [[], 0]);
+  await ev(`document.getElementById('mode-rendered').click()`); await wait(300);
+
   // ---- Keys the menu owns must not be taken by the editor first
   const swallowed = await ev(`(() => {
     const keys = [['l', 76, true], ['\\\\', 220, true], ['\\\\', 220, false], ['k', 75, false], ['e', 69, false], ['x', 88, true], ['7', 55, true], ['8', 56, true], ['9', 57, true], ['s', 83, false], ['n', 78, false], ['o', 79, false], ['d', 68, false]];
@@ -419,12 +507,6 @@ module.exports = async (t) => {
   check('a relative link opens that file here', await text('#status-file'), `${files}/sub/deep/other file.md`);
 
   // ---- Double-click and right-click on a link
-  // A mouse event of the given type on the character at a document position.
-  const mouse = (type, pos, dx = 2) => ev(`(() => { const c = literalView.coordsAtPos(${pos}), x = c.left + ${dx}, y = (c.top + c.bottom) / 2, el = document.elementFromPoint(x, y); const send = (type, detail) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, detail })); if ('${type}' === 'dblclick') { send('mousedown', 1); send('mouseup', 1); send('mousedown', 2); send('mouseup', 2); send('dblclick', 2); } else send('${type}', 1); })()`);
-  // Real presses at a fixed point of the window: where the character at pos is now.
-  const pointOf = (pos) => ev(`(() => { const c = literalView.coordsAtPos(${pos}); return { x: Math.round(c.left + 3), y: Math.round((c.top + c.bottom) / 2) }; })()`);
-  const press = async (at, clickCount, types = ['mouseDown', 'mouseUp']) => { for (const type of types) t.win.webContents.sendInputEvent({ type, x: at.x, y: at.y, button: 'left', clickCount }); await wait(250); };
-  const rightClick = async (pos, params = {}) => { t.popups.length = 0; await mouse('contextmenu', pos); t.win.webContents.emit('context-menu', {}, { misspelledWord: '', dictionarySuggestions: [], ...params }); await wait(200); return t.popups.length ? t.popups[0].items.map((i) => i.type === 'separator' ? '-' : i.label) : null; };
   const linkDoc = 'see [site](https://example.com/a) and [TODO] plain https://bare.example/x word\n\nend';
   await setDoc(linkDoc, linkDoc.length); await wait(400);
   t.handedToOS.length = 0;

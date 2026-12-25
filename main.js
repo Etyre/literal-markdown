@@ -280,7 +280,7 @@ function createWindow(initial = {}) {
     try { link = await win.webContents.executeJavaScript('window.literalContextLink ? window.literalContextLink() : null'); } catch {}
     if (win.isDestroyed()) return;
     const items = [];
-    if (link) items.push({ label: 'Open Link', click: () => { if (!win.isDestroyed()) win.webContents.send('follow-link', link); } });
+    if (link) items.push({ label: link.startsWith('literal-footnote-back:') ? 'Back to the Text' : link.startsWith('literal-footnote:') ? 'Go to Footnote' : 'Open Link', click: () => { if (!win.isDestroyed()) win.webContents.send('follow-link', link); } });
     if (params.misspelledWord) {
       if (items.length) items.push({ type: 'separator' });
       if (params.dictionarySuggestions.length) for (const s of params.dictionarySuggestions) items.push({ label: s, click: () => win.webContents.replaceMisspelling(s) });
@@ -463,6 +463,8 @@ function buildMenu() {
         { label: 'Bullet List', accelerator: 'Shift+CmdOrCtrl+8', click: () => send('bullet') },
         { label: 'Checklist', accelerator: 'Shift+CmdOrCtrl+9', click: () => send('task') },
         { type: 'separator' },
+        { label: 'Footnote', accelerator: 'Alt+CmdOrCtrl+F', click: () => send('footnote') },
+        { label: 'Renumber Footnotes', click: () => send('footnote-renumber') },
         {
           label: 'Table',
           submenu: [

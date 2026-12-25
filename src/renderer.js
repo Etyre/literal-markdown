@@ -13,6 +13,7 @@ import { search, searchKeymap, openSearchPanel, closeSearchPanel, searchPanelOpe
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, ensureSyntaxTree, indentUnit } from '@codemirror/language';
 import { merge3, keepDroppedSides, joinTouching, isConflictMarker, CONFLICT_START } from './merge.js';
+import { footnotes, numbering, relabel, renumber, noteSlot } from './footnote.js';
 import { prefixOf, cellAt, parseTable, formatTable, emptyTable, rowsFromText, addRow, removeRow } from './table.js';
 
 const api = window.literal;
@@ -125,6 +126,20 @@ class ImageWidget extends WidgetType {
   ignoreEvent() { return false; }
 }
 
+// The small arrow after a footnote's note: one click goes back to where the text refers to it.
+class BackWidget extends WidgetType {
+  constructor(label) { super(); this.label = label; }
+  eq(o) { return o.label === this.label; }
+  toDOM() {
+    const s = document.createElement('span');
+    s.className = 'lm-fnback'; s.textContent = '↩'; s.title = 'Back to the text';
+    s.addEventListener('mousedown', (e) => e.preventDefault());
+    s.addEventListener('click', (e) => { e.preventDefault(); followLink(FN_BACK + this.label); });
+    return s;
+  }
+  ignoreEvent() { return true; }
+}
+
 // Image paths are relative to the file (or the open folder for an unsaved file).
 function resolveImage(src) {
   src = src.trim().replace(/^<|>$/g, '');
@@ -159,7 +174,7 @@ function linkDefs(state) {
         return false;
       }
       // Definitions are blocks of their own; nothing below these can hold one.
-      return !/^(Paragraph|ATXHeading\d|SetextHeading\d|FencedCode|CodeBlock|Table|HTMLBlock|CommentBlock|LinkReference)$/.test(n.name);
+      return !/^(Paragraph|ATXHeading\d|SetextHeading\d|FencedCode|CodeBlock|Table|HTMLBlock|CommentBlock|LinkReference|FootnoteDefinition)$/.test(n.name);
     } });
     defsCache.set(tree, defs);
   }
@@ -186,6 +201,25 @@ function linkTarget(state, node) {
   const target = linkDefs(state).get(normLabel(name));
   return target === undefined ? null : target;
 }
+
+// Every footnote reference and note in the document, in order. Each has its `label`, the
+// range of the label (`from`, `to`) and the range of the whole thing (`start`, `end`).
+const notesCache = new WeakMap();   // per syntax tree, like linkDefs
+function footnoteList(state, tree = syntaxTree(state)) {
+  let list = notesCache.get(tree);
+  if (!list) {
+    list = { refs: [], defs: [] };
+    tree.iterate({ enter(n) {
+      if (n.name !== 'FootnoteReference' && n.name !== 'FootnoteDefinition') return;
+      const l = n.node.getChild('FootnoteLabel');
+      if (l) (n.name === 'FootnoteReference' ? list.refs : list.defs).push({ label: state.doc.sliceString(l.from, l.to), from: l.from, to: l.to, start: n.from, end: n.to });
+    } });
+    notesCache.set(tree, list);
+  }
+  return list;
+}
+// A footnote is followed like a link, so it travels as an address of its own kind.
+const FN_NOTE = 'literal-footnote:', FN_BACK = 'literal-footnote-back:';
 
 const hide = Decoration.replace({});
 // A mark over nothing is skipped: CodeMirror throws on an empty mark decoration, and one throw
@@ -304,6 +338,24 @@ function buildDecorations(view) {
             else replace(a, b, hide);
           }
           // Keep descending: bold, italic or code inside the link text get their own marks hidden.
+        } else if (n === 'FootnoteReference' || n === 'FootnoteDefinition') {
+          // `[^1]` is drawn as a raised 1, in the text and at the start of its note. The
+          // brackets come back while the cursor is in them, as a link's do.
+          const label = node.node.getChild('FootnoteLabel');
+          if (!label) return;
+          const def = n === 'FootnoteDefinition';
+          const markTo = def ? label.to + 2 : node.to;   // `]:` after a note's label
+          const shown = def ? touches(node.from, markTo) : inside(node.from, node.to);
+          hideMark(node.from, label.from, shown);
+          decos.push(mark(shown ? 'lm-fnlabel' : 'lm-fnref').range(label.from, label.to));
+          hideMark(label.to, markTo, shown);
+          if (def) {
+            const text = doc.sliceString(label.from, label.to);
+            if (footnoteList(state).refs.some((r) => r.label === text && (r.start < node.from || r.start >= node.to))) {
+              decos.push(Decoration.widget({ widget: new BackWidget(text), side: 1 }).range(node.to));
+            }
+          }
+          // Keep descending into a note: its text has bold, links and references of its own.
         } else if (n === 'Autolink' || (n === 'URL' && !/^(Link|Image)$/.test(node.node.parent?.name))) {
           decos.push(mark('lm-link').range(node.from, node.to));
         } else if (n === 'Escape') {
@@ -771,6 +823,81 @@ function insertTable(view) {
   view.focus();
 }
 
+// ---- Footnotes. Insert Footnote puts `[^n]` at the cursor and an empty `[^n]: ` note among
+// the notes at the end, with the cursor in it, and gives every numbered footnote the number
+// its place in the text calls for. With the cursor in a note it goes back to the text, and
+// on a reference it goes to the note, so the same key makes the round trip.
+const wholeTree = (state) => ensureSyntaxTree(state, state.doc.length, 500) || syntaxTree(state);
+function jumpTo(pos) {
+  view.dispatch({ selection: { anchor: Math.min(pos, view.state.doc.length) }, effects: EditorView.scrollIntoView(pos, { y: 'center' }), userEvent: 'select' });
+  view.focus();
+}
+// Where a footnote address leads: the start of a note's text, or just after the first
+// reference to it (a reference inside the note itself does not count). null if nowhere.
+function footnoteTarget(url) {
+  const state = view.state, back = url.startsWith(FN_BACK);
+  const label = url.slice((back ? FN_BACK : FN_NOTE).length);
+  const { refs, defs } = footnoteList(state, wholeTree(state));
+  const note = defs.find((d) => d.label === label);
+  if (!back) return note ? Math.min(note.to + (state.doc.sliceString(note.to + 2, note.to + 3) === ' ' ? 3 : 2), note.end) : null;
+  const ref = refs.find((r) => r.label === label && !(note && r.start >= note.start && r.start < note.end)) ;
+  return ref ? ref.end : null;
+}
+function insertFootnote(view) {
+  const state = view.state, doc = state.doc, at = state.selection.main.to;
+  const { refs, defs } = footnoteList(state, wholeTree(state));
+  const note = defs.find((d) => doc.lineAt(d.start).from <= at && at <= d.end);
+  if (note) {
+    const pos = footnoteTarget(FN_BACK + note.label);
+    if (pos === null) notice(`Nothing in the text refers to footnote ${note.label}`); else jumpTo(pos);
+    return;
+  }
+  const ref = refs.find((r) => r.start < at && at <= r.end);
+  if (ref) {
+    const pos = footnoteTarget(FN_NOTE + ref.label);
+    if (pos === null) notice(`Footnote ${ref.label} has no note`); else jumpTo(pos);
+    return;
+  }
+  if (inCode(state, doc.lineAt(at))) { notice('A footnote cannot go inside a code block'); return; }
+  for (let n = wholeTree(state).resolveInner(at, 0); n; n = n.parent) {
+    if (n.from < at && at < n.to && /^(InlineCode|URL|Autolink|LinkLabel|HTMLTag|Comment)$/.test(n.name)) { notice('A footnote cannot go here'); return; }
+  }
+  const { map, number } = numbering(refs, defs, at);
+  const changes = relabel(refs, defs, map);
+  changes.push({ from: at, insert: `[^${number}]` });
+  const text = `[^${number}]: `;
+  const slot = noteSlot(defs, map, number);
+  // A note beside another starts its line the way that one does (inside a quote, say).
+  const lead = (d) => doc.sliceString(doc.lineAt(d.start).from, d.start);
+  let pos, insert, back = 0;   // the cursor goes `back` characters before the end of what is inserted
+  if (slot && slot.after) {
+    pos = doc.lineAt(slot.after.end).to; insert = `\n${lead(slot.after)}${text}`;
+  } else if (slot) {
+    pos = doc.lineAt(slot.before.start).from; insert = `${lead(slot.before)}${text}\n`; back = 1;
+  } else {
+    // At the end of the document, a blank line below what is there, keeping a final line break.
+    const last = doc.line(doc.lines), open = last.text === '' && at < last.from;
+    pos = doc.length;
+    if (!open) insert = `\n\n${text}`;
+    else { insert = `${doc.line(doc.lines - 1).text.trim() ? '\n' : ''}${text}\n`; back = 1; }
+  }
+  changes.push({ from: pos, insert });
+  const set = state.changes(changes);
+  const anchor = (slot && slot.before ? set.mapPos(pos, -1) + insert.length : set.mapPos(pos, 1)) - back;
+  view.dispatch({ changes: set, selection: { anchor }, annotations: ONE_UNDO, effects: EditorView.scrollIntoView(anchor, { y: 'center' }), userEvent: 'input' });
+  view.focus();
+}
+// Format > Renumber Footnotes: for after footnotes were typed by hand, deleted or moved.
+function renumberFootnotes(view) {
+  const state = view.state;
+  const { refs, defs } = footnoteList(state, wholeTree(state));
+  const { map } = numbering(refs, defs);
+  const changes = renumber(refs, defs.map((d) => ({ ...d, text: state.doc.sliceString(d.start, d.end) })), map);
+  if (!changes.length) { notice(map.size ? 'The footnotes are already in order' : 'There are no numbered footnotes'); return; }
+  view.dispatch({ changes, annotations: ONE_UNDO, userEvent: 'input' });
+  view.focus();
+}
+
 // Tab. CodeMirror's own indentMore also indents blank lines inside the selection, which is how
 // whitespace-only lines get made; this leaves them alone unless the blank line is all there is.
 function indentLines(view) {
@@ -1064,7 +1191,7 @@ function makeState(text) {
       EditorView.lineWrapping,
       indentUnit.of(INDENT),
       EditorState.tabSize.of(2),
-      markdown({ base: markdownLanguage, addKeymap: false }),
+      markdown({ base: markdownLanguage, addKeymap: false, extensions: [footnotes] }),
       viewMode.of(rendered),
       spell.of(spellAttrs(spellOn)),
       gutter.of(lineNumbersOn ? lineNumbers() : []),
@@ -1153,11 +1280,13 @@ function fullUrl(url) {
 }
 // Whether followLink would do anything with it, so that a link that leads nowhere is not offered.
 function canFollow(url) {
+  if (url.startsWith(FN_NOTE) || url.startsWith(FN_BACK)) return footnoteTarget(url) !== null;
   url = fullUrl(url);
   if (/^(https?|mailto):/i.test(url)) return true;
   return !/^[a-z][a-z0-9+.-]*:/i.test(url) && !!current.file && !!url.replace(/#.*$/, '');
 }
 function followLink(url) {
+  if (url.startsWith(FN_NOTE) || url.startsWith(FN_BACK)) { const pos = footnoteTarget(url); if (pos !== null) jumpTo(pos); return; }
   url = fullUrl(url);
   if (/^(https?|mailto):/i.test(url)) { api.openExternal(url); return; }
   if (/^[a-z][a-z0-9+.-]*:/i.test(url) || !current.file) return;
@@ -1190,6 +1319,12 @@ async function openLinked(file) {
 function linkUrlAt(pos) {
   let bare = null, image = false, def = false;
   for (let n = syntaxTree(view.state).resolveInner(pos, 1); n; n = n.parent) {
+    // A footnote: the reference leads to its note, and the number in front of a note back.
+    if (n.name === 'FootnoteReference' || n.name === 'FootnoteDefinition') {
+      const label = n.getChild('FootnoteLabel'), def = n.name === 'FootnoteDefinition';
+      if (label && (!def || pos < label.to + 2)) return { url: (def ? FN_BACK : FN_NOTE) + view.state.doc.sliceString(label.from, label.to), onAddress: false };
+      if (!def) break;
+    }
     if (n.name === 'Link') {
       const url = linkTarget(view.state, n);
       if (url) return { url, onAddress: pos >= linkParts(n).textTo };
@@ -1757,6 +1892,8 @@ async function boot() {
       case 'link': if (!inField()) insertLink(view); return;
       case 'bullet': case 'number': case 'task': if (!inField()) toggleList(view, cmd); return;
       case 'table-insert': if (!inField()) insertTable(view); return;
+      case 'footnote': if (!inField()) insertFootnote(view); return;
+      case 'footnote-renumber': if (!inField()) renumberFootnotes(view); return;
       case 'indent': if (!inField()) indentLines(view); return;
       case 'outdent': if (!inField()) indentLess(view); return;
       case 'find-next': findNext(view); return;
