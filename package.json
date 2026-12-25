@@ -8,10 +8,11 @@
   "scripts": {
     "build": "esbuild src/renderer.js --bundle --format=iife --platform=browser --outfile=out/renderer.js --log-level=warning",
     "start": "npm run build && electron .",
-    "test": "npm run build && node test/merge-fuzz.mjs 2>/dev/null && node test/table-check.mjs 2>/dev/null && electron test/harness.js && node test/quit-check.js",
+    "test": "npm run build && npm run native && node test/merge-fuzz.mjs 2>/dev/null && node test/table-check.mjs 2>/dev/null && electron test/harness.js && node test/quit-check.js && node test/spaces-check.js",
     "test:focused": "npm run build && LITERAL_FOCUSED=1 electron test/harness.js",
     "icon": "electron build/make-icon.js",
-    "package": "npm run build && electron-builder --mac --dir",
+    "native": "native/build.sh",
+    "package": "npm run build && npm run native && electron-builder --mac --dir",
     "install-app": "npm run package && rm -rf \"/Applications/Literal.app\" && cp -R \"dist/mac-arm64/Literal.app\" /Applications/ && xattr -cr \"/Applications/Literal.app\" && codesign --force --deep --sign - \"/Applications/Literal.app\""
   },
   "build": {
@@ -23,7 +24,11 @@
       "src/index.html",
       "src/styles.css",
       "out/**/*",
+      "native/spaces.node",
       "package.json"
+    ],
+    "asarUnpack": [
+      "native/*.node"
     ],
     "mac": {
       "category": "public.app-category.productivity",

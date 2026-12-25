@@ -6,3 +6,4 @@ out/
 .env
 config.env
 config.json
+native/*.node

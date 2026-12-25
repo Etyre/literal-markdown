@@ -7,9 +7,27 @@
 // folders, sidebar, Rendered/Raw). The Find-panel draft is in the renderer's localStorage under
 // the same folder. There is no log file: this is a foreground app, errors show in the window
 // or in View > Toggle Developer Tools. The installed copy is /Applications/Literal.app.
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell, screen } = require('electron');
+const { app, BrowserWindow, BaseWindow, Menu, dialog, ipcMain, shell, screen } = require('electron');
 const fs = require('fs');
 const path = require('path');
+
+// Which desktop (Space) each window is on, through macOS window restoration: see
+// native/spaces.mm. Without the module (not built, or not macOS) windows open on the current
+// desktop, as they always did. LITERAL_SPACES_MODULE lets a test load the build that can also
+// see and move a window's desktop.
+let spaces = null;
+if (process.platform === 'darwin') {
+  try { spaces = require(process.env.LITERAL_SPACES_MODULE || './native/spaces.node'); spaces.enable(); } catch { spaces = null; }
+}
+// Ask each window on screen for its restorable state, which is opaque and carries its
+// desktop. A hidden or minimised window keeps what it last gave.
+function noteSpaces() {
+  if (!spaces) return;
+  for (const [win, rec] of windows) {
+    if (win.isDestroyed() || !win.isVisible()) continue;
+    try { const data = spaces.encode(win.getNativeWindowHandle()); if (data) rec.state.space = data.toString('base64'); } catch {}
+  }
+}
 
 // The development build (`npm start`) keeps its own state: sharing the installed app's folder
 // meant a dev run restored all of its windows and overwrote its window list on quitting.
@@ -93,20 +111,29 @@ function persist() {
   if (quitStates && !quitPending()) quitStates = null;
   if (quitting || quitStates) return;
   clearTimeout(persistTimer);
-  persistTimer = setTimeout(persistNow, 200);
+  persistTimer = setTimeout(() => persistNow(), 200);
 }
-function persistNow(states) {
+let lastWritten = null;
+function persistNow(states, force = false) {
   clearTimeout(persistTimer);
+  noteSpaces();
   const list = states || [...windows.values()].map((r) => r.state);
   // Never write an empty window list: the last window's state is what the next launch restores.
   if (!list.length) return;
   const st = { raw: globalRaw, spell: globalSpell, lineNumbers: globalLineNumbers, recent, windows: list };
   const file = statePath(), tmp = `${file}.tmp`;
+  const json = JSON.stringify(st);
+  // Switching between windows asks for a write (it is how a move to another desktop gets
+  // noticed); most of the time nothing has changed, and the backup should not be churned.
+  // Not at a quit, and not if the file is no longer what was written (deleted or cut short
+  // by something else): then the write is the repair.
+  if (!force && json === lastWritten) { try { if (fs.statSync(file).size === Buffer.byteLength(json)) return; } catch {} }
   try {
     const fd = fs.openSync(tmp, 'w');
-    try { fs.writeSync(fd, JSON.stringify(st)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try { fs.writeSync(fd, json); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     try { fs.copyFileSync(file, `${file}.bak`); } catch {}   // nothing to back up on the first write
     fs.renameSync(tmp, file);
+    lastWritten = json;
   } catch (err) { console.error('could not save state.json', err); }
 }
 // The quit was called off (Cancel, or a save that failed): what is open now is the truth again.
@@ -193,9 +220,12 @@ function createWindow(initial = {}) {
     if (!onScreen) bounds = { width: bounds.width, height: bounds.height };
   }
   const screenshot = process.argv.find((a) => a.startsWith('--screenshot='));
+  const restoring = !!(spaces && typeof state.space === 'string' && state.space);
   const win = new BrowserWindow({
     ...bounds,
-    show: !screenshot,   // the screenshot aid shows the window without taking focus from whatever is being typed
+    // The screenshot aid shows the window later, without taking focus from whatever is being
+    // typed. A window with a desktop to go back to must be told before it is first shown.
+    show: !screenshot && !restoring,
     minWidth: 600,
     minHeight: 400,
     title: 'Literal',
@@ -210,6 +240,23 @@ function createWindow(initial = {}) {
   });
   const rec = { state, dirty: false, watcher: null, closeAfterSave: false, quitAfterClose: false, pendingOpen: null, restoredFile: state.file };
   windows.set(win, rec);
+  if (restoring) {
+    try {
+      spaces.restore(win.getNativeWindowHandle(), Buffer.from(state.space, 'base64'));
+      win.setBounds(bounds);   // the archive has a frame too; ours has been checked against the displays attached now
+      if (!screenshot) {
+        // Shown without being activated: activating a window on another desktop makes macOS
+        // switch to that desktop. One that is on the desktop in view takes the focus as usual,
+        // but only a moment later: until the window server has placed the window, macOS
+        // reports every window as being on the desktop in view.
+        win.showInactive();
+        setTimeout(() => {
+          if (win.isDestroyed() || BrowserWindow.getFocusedWindow()) return;
+          try { if (spaces.onActiveSpace(win.getNativeWindowHandle())) win.focus(); } catch {}
+        }, 300);
+      }
+    } catch (err) { console.error('could not restore a window to its desktop', err); if (!screenshot) win.show(); }
+  }
   win.loadFile(path.join(__dirname, 'src', 'index.html'));
 
   win.webContents.on('did-finish-load', () => {
@@ -255,6 +302,10 @@ function createWindow(initial = {}) {
   };
   win.on('resize', saveBounds);
   win.on('move', saveBounds);
+  // Dragging a window to another desktop fires no event of its own, but it does change which
+  // window has the focus; writing the list then asks every window where it is.
+  win.on('focus', persist);
+  win.on('blur', persist);
 
   win.on('close', (e) => {
     // Closing the last window quits the app; snapshot it while it still counts.
@@ -663,6 +714,17 @@ app.whenReady().then(() => {
   // Every window from last time comes back; files asked for at launch go to their own window
   // unless one of the restored windows already shows them.
   // One bad entry must not stop the windows after it from coming back.
+  // Putting windows back on their desktops hands macOS data it wrote at the last quit. If
+  // that ever kills the app (a damaged archive can, and so might one from another macOS
+  // version), the marker written here is still there at the next launch, and that launch
+  // leaves the desktops out: one crash, not a app that can never start again.
+  const marker = `${statePath()}.restoring`;
+  const placing = spaces && st.windows.some((w) => w && w.space);
+  if (placing && fs.existsSync(marker)) {
+    console.error('the last launch died while restoring desktops; opening on this one');
+    for (const w of st.windows) delete w.space;
+    try { fs.rmSync(marker, { force: true }); } catch {}
+  } else if (placing) { try { fs.writeFileSync(marker, new Date().toISOString()); } catch {} }
   for (const w of st.windows) { try { createWindow(w); } catch (err) { console.error('could not restore a window', err); } }
   for (const file of pendingOpenPaths) {
     if (![...windows.values()].some((r) => r.state.file === file)) createWindow({ file });
@@ -670,6 +732,12 @@ app.whenReady().then(() => {
   }
   pendingOpenPaths = [];
   if (!windows.size) createWindow();
+  if (placing && fs.existsSync(marker)) {
+    // A bad archive does its damage when the NEXT window is created, so make one now, while
+    // the marker is still down, not when the person presses ⌘N with unsaved text open.
+    new BaseWindow({ show: false, width: 100, height: 100 }).destroy();
+    try { fs.rmSync(marker, { force: true }); } catch {}
+  }
   app.on('activate', () => { if (!windows.size) createWindow(loadState().windows[0] || {}); });
 });
 
@@ -682,7 +750,7 @@ app.on('before-quit', (e) => {
   // window's file). Any other quit starts from the windows open now.
   if (!quitStates || !quitResuming) quitStates = [...windows.values()].map((r) => r.state);
   quitResuming = false;
-  persistNow(quitStates);
+  persistNow(quitStates, true);
   quitting = true;
 });
 app.on('window-all-closed', () => { app.quit(); });

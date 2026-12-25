@@ -21,6 +21,8 @@ Rendered mode is a set of CodeMirror decorations computed from the Markdown synt
 
 Persistence: the main process writes `state.json` (every window's file, folder, expanded folders, which sidebars are hidden, bounds, and the shared Rendered/Raw, Line Numbers and Check Spelling preferences) 200 ms after any change and again on quit. On launch every window from last time is recreated; files macOS asks to open (`open-file` event or a command-line argument) focus the window that already shows them or open a new one. If the open file changes on disk while the window has no unsaved edits, it is reloaded in place.
 
+Desktops: each window comes back on the macOS desktop (Space) it was on. macOS has no public call to ask which desktop a window is on or to put it on one, so this goes through window restoration, as Chrome does: a window can write its "restorable state" into an archive, and a new window given that archive before it is first shown goes to the same desktop. `native/spaces.mm` is a small native module with those two calls; `main.js` stores each window's archive (opaque, about 1.5 KB, base64) as `space` in `state.json` whenever it writes the window list, and hands it back in `createWindow`. A restored window is shown without being activated, because activating a window on another desktop makes macOS switch to that desktop; only a window on the desktop in view takes the focus. If the module is missing (not built) everything else works and windows open on the current desktop.
+
 The Find panel (⌘F) is the only text input besides the document itself. Its search and replace text and its options are saved to `localStorage` on every change and restored into the editor state before the panel is shown, so a half-typed search survives switching files, closing the panel and relaunching. The document itself is the file, so it is deliberately not treated as a draft: closing a window with unsaved edits asks Save / Don't Save / Cancel instead.
 
 ## Files
@@ -35,6 +37,8 @@ The Find panel (⌘F) is the only text input besides the document itself. Its se
 | `test/harness.js` | End-to-end test driver: runs the real app hidden, with its own data folder, and gives the checks helpers to type, use the menu, open files and read the result. |
 | `test/scenarios.js` | The end-to-end checks, one block per bug that has been fixed. Add to it with every fix. |
 | `test/focused.js` | The checks that need a visible window in front: every menu shortcut, real typing, mouse clicks, ⌘-click. Run by `npm run test:focused`. |
+| `native/spaces.mm`, `native/build.sh` | The native module that saves and restores a window's desktop, and the script that compiles it with `clang++` into `native/spaces.node` (not committed) and a debug build for the test. Needs Xcode's command line tools. |
+| `test/spaces-check.js`, `test/spaces-scenario.js` | Runs the app twice: puts a window on another desktop, quits, and checks the relaunched window is on that desktop. |
 | `test/quit-check.js`, `test/quit-scenario.js`, `test/launch-scenario.js` | Checks on what the app leaves after really quitting and what a launch makes of what it finds: unsaved windows at quit, a cancelled quit, a damaged state file, a file missing at launch, three files opened at once. |
 | `src/table.js` | Tables as plain data: read a table's lines into rows of cells and write them back with the columns lined up. No editor in it. |
 | `test/table-check.mjs` | Checks for `src/table.js`, run with plain Node. |
@@ -52,7 +56,7 @@ The Find panel (⌘F) is the only text input besides the document itself. Its se
 | What | Where |
 |---|---|
 | Installed app | `/Applications/Literal.app` (copied from `dist/mac-arm64/Literal.app` by `npm run install-app`) |
-| State (open windows, files, folders, sidebar, Rendered/Raw, Check Spelling, Open Recent) | `~/Library/Application Support/literal-markdown/state.json`; beside it `state.json.bak` (the version before the last save) and `state.json.launch` (what the current launch started from) |
+| State (open windows, files, folders, sidebar, Rendered/Raw, Check Spelling, Open Recent) | `~/Library/Application Support/literal-markdown/state.json`; beside it `state.json.bak` (the version before the last save) and `state.json.launch` (what the current launch started from); `state.json.restoring` exists only while a launch is putting windows back on their desktops |
 | The same for the development build (`npm start`) | `~/Library/Application Support/literal-markdown-dev/` |
 | Find-panel draft | `localStorage` key `literal.find`, stored by Chromium under `~/Library/Application Support/literal-markdown/Local Storage/` |
 | Logs | None. It is a foreground app; errors appear in View > Toggle Developer Tools. |
@@ -69,6 +73,7 @@ npm start -- path/to/file.md    # open a file on launch
 npm test                        # build, fuzz the merge code, then drive the real app through test/scenarios.js
 npm run test:focused            # shortcuts and mouse clicks in a visible window; takes the keyboard for half a minute
 npm run build                   # just rebuild out/renderer.js (safe while Literal.app is running)
+npm run native                  # compile native/spaces.node (npm test and install-app do this themselves)
 npm run install-app             # build, package and install to /Applications (quit Literal first)
 npm run icon                    # after editing build/icon.svg: regenerate icon.icns and icon.png
 ```
@@ -171,6 +176,7 @@ Line endings: a file that uses CRLF throughout is edited as usual and saved back
 
 ## Settings that matter
 
+- **Xcode command line tools** (`xcode-select --install`) are needed to build `native/spaces.node`. The module uses only Node-API, so it does not need rebuilding when Electron is updated.
 - **Default Markdown app.** Literal was made the default app for `.md` files on 2026-11-07. Launch Services remembers this per user, independent of rebuilds. To change the default later, right-click a `.md` file in Finder → Get Info → Open with → Change All.
 - **Gatekeeper.** The app is ad-hoc signed (`identity: null` in the electron-builder config, then `codesign --sign -` in `install-app`) and `xattr -cr` removes the quarantine flag, so it opens without a developer certificate. If macOS ever refuses to open it after a rebuild, rerun `npm run install-app`.
 
@@ -204,6 +210,13 @@ Line endings: a file that uses CRLF throughout is edited as usual and saved back
 - **`String.trim()` is wrong for table cells**: it also removes a non-breaking space someone put in a cell. Only spaces and tabs are padding.
 - **A pipe splits table cells even inside backticks**; only `\|` does not. `splitRow` in `table.js` follows that, and turning selected text into a table escapes its pipes.
 - **CodeMirror's Find panel is styled for a light page whatever the colour scheme**: a pale gradient on its buttons and a white field, while the text takes this theme's colour. In dark mode that was pale text on pale buttons, unreadable. The theme in `renderer.js` sets `.cm-button` and `.cm-textfield` from the app's own colour variables (and `backgroundImage: none`, or the gradient stays).
+- **Since macOS 15 a restored window stays on the current desktop** even with `NSWindowRestoresWorkspaceAtLaunch` set, the setting that Chrome's 2019 change relied on (Apple feedback FB15644170; still so on macOS 26.6). `restoreStateWithCoder:` takes the frame from the archive and ignores the desktop. What works is an unarchiver subclass that answers the private `_windowRestorationOptions` with a plain `NSWindowRestorationOptions` object (found in the MIT-licensed electron-osx-spaces). It is the one private call in the app; if a macOS update removes it, windows go back to opening on the current desktop and `test/spaces-check.js` fails.
+- **Restoring asserts and kills the app if the archive was not written with secure coding** (`-[NSCoder _secureStateRestorationCoder]`), so the archiver is created with `initRequiringSecureCoding:YES` and its delegate drops the window, its views and anything else that cannot be secure-coded.
+- **The archive must be handed over before the window is first shown**, so a window with a saved desktop is created with `show: false`. It also carries a frame; `createWindow` sets its own bounds again afterwards, because those have been checked against the displays attached now.
+- **Moving a window to another desktop fires no event.** The window list is rewritten on focus and blur (which a move between desktops does cause) and asks every visible window for its archive; `persistNow` skips the write when nothing changed, so switching windows does not churn `state.json.bak`. The skip does not apply at quit, or when the file on disk is not the size that was written (something else deleted or cut it short).
+- **A damaged desktop archive can kill the app at every launch.** If the window identifier inside it is not a string, `restoreStateWithCoder:` throws (caught), but AppKit has already remembered the bad value and the next window created anywhere in the app throws from inside its constructor, uncaught. Two guards: `spaces.mm` checks that value's type before handing the archive over (asking the unarchiver for an `NSString` is not a check: it returns plain data as it is, so the class is tested explicitly), and `main.js` writes `state.json.restoring` before placing windows and removes it after creating one more throwaway window. A launch that finds the marker leaves the desktops out, so anything the first guard misses costs one crash, not an app that cannot start.
+- **Straight after a window is shown, macOS says it is on the desktop in view even when it is about to land on another** (`isOnActiveSpace` turns false about 100 ms later). The decision to focus a restored window waits 300 ms.
+- **A `.node` file cannot be loaded from inside `app.asar`**: `asarUnpack` in `package.json` keeps `native/spaces.node` beside it in `app.asar.unpacked`.
 - **CodeMirror's history joins a command to whatever is typed in the next half second**, so one ⌘Z removed both the link and the first letter typed into it. Every formatting command carries `isolateHistory.of('full')` (`ONE_UNDO`).
 - **A test window that is shown appears on screen even when it is not focused**, on top of whatever is being worked on, once per run. The harness sets its opacity to 0 and hides the Dock icon; a window that is never shown at all does not lay out or run its timers. A test file kept in the session's scratch folder also disappears between sessions, and `electron missing-file.js` puts up an error dialog: test files belong in `test/`.
 - **A menu shortcut does nothing if CodeMirror's stock keymaps bind the same key.** The editor sees a key first and the menu only gets what it leaves. ⇧⌘L (Line Numbers) and ⇧⌘\ (Outline) were dead from the day they were added because `searchKeymap` and `defaultKeymap` bind them; `MENU_KEYS` in `renderer.js` now filters those out. Before giving a menu item an accelerator, grep `node_modules/@codemirror/{commands,search}/dist/index.js` for it; the test "the editor leaves the menu's shortcuts for the menu" lists the ones checked.
