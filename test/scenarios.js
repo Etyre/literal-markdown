@@ -434,6 +434,14 @@ module.exports = async (t) => {
   await setDoc('a `code` **b** c\n\n| a | b |\n|---|---|\n| x | y |', 10); await menu('footnote');
   await select(32); await menu('footnote');
   check('not between the marks of bold or in a table\'s rule', await doc(), 'a `code` **b** c\n\n| a | b |\n|---|---|\n| x | y |');
+  const refused = [];
+  for (const [text, mark] of [['see [l](http://a.b) x', '(h'], ['see [l](http://a.b) x', 'b)'], ['see [l](http://a.b) x', '](']]) { await setDoc(text, text.indexOf(mark) + 1); await menu('footnote'); refused.push(await doc() === text); }
+  for (const [text, at] of [['[foo]: http://x.y', 17], ['![alt](a.png) x', 1], ['- [ ] task', 4], ['10. ten', 1]]) { await setDoc(text, at); await menu('footnote'); refused.push(await doc() === text); }
+  check('not at either end of an address, after a link\'s closing bracket, or inside a marker', refused, [true, true, true, true, true, true, true]);
+  await setDoc('see [l](http://a.b) x', 19); await menu('footnote');
+  check('but right after a link', await doc(), 'see [l](http://a.b)[^1] x\n\n[^1]: ');
+  await setDoc('Text[^1]\n\n> [^1]: note\n> ', 24); await menu('footnote');
+  check('on an empty quote line under a quoted note the reference keeps clear too', await doc(), 'Text[^1]\n\n> [^1]: note\n> [^2]: \n> \n[^2]');
   await setDoc('Text[^1]\n\n[^1]: note\n', 21); await menu('footnote');
   check('on the empty line under the notes the reference keeps clear of them', await doc(), 'Text[^1]\n\n[^1]: note\n[^2]: \n\n[^2]');
   await setDoc('hello world\n\nsee [site](https://example.com/a)', 5); await wait(300);

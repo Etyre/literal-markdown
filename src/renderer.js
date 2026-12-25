@@ -868,15 +868,23 @@ function insertFootnote(view) {
     return;
   }
   if (inCode(state, doc.lineAt(at))) { notice('A footnote cannot go inside a code block'); return; }
-  for (let n = wholeTree(state).resolveInner(at, 0); n; n = n.parent) {
-    if (n.from < at && at < n.to && /^(InlineCode|URL|Autolink|LinkLabel|LinkTitle|HTMLTag|HTMLBlock|Comment|CommentBlock|ProcessingInstruction|ProcessingInstructionBlock|EmphasisMark|StrikethroughMark|CodeMark|HeaderMark|TableDelimiter|Escape|Entity)$/.test(n.name)) { notice('A footnote cannot go here'); return; }
+  // Not inside a piece of markup, where it would break the markup and leave a note that
+  // nothing refers to. An address counts from its first character to just after its last,
+  // and a link from its closing bracket on (`[text]|(address)`).
+  for (const side of [-1, 1]) for (let n = wholeTree(state).resolveInner(at, side); n; n = n.parent) {
+    const within = n.from < at && at < n.to;
+    const bad = (within && /^(InlineCode|LinkLabel|HTMLTag|HTMLBlock|Comment|CommentBlock|ProcessingInstruction|ProcessingInstructionBlock|EmphasisMark|StrikethroughMark|CodeMark|HeaderMark|LinkMark|ListMark|TaskMarker|TableDelimiter|Escape|Entity)$/.test(n.name))
+      || (n.from <= at && at <= n.to && /^(URL|Autolink|LinkTitle)$/.test(n.name))
+      || (n.from < at && at <= n.to && n.name === 'LinkReference')
+      || (within && (n.name === 'Link' || n.name === 'Image') && linkParts(n).marks.length >= 2 && at > linkParts(n).textTo);
+    if (bad) { notice('A footnote cannot go here'); return; }
   }
   const { map, number } = numbering(refs, defs, at);
   const changes = relabel(refs, defs, map);
-  // On an empty line directly under a note the reference would read as more of that note.
+  // On an empty line (or an empty quote line) directly under a note the reference would read as more of that note.
   const here = doc.lineAt(at);
-  const underNote = !here.text.trim() && here.number > 1 && defs.some((d) => doc.lineAt(d.end).number === here.number - 1);
-  changes.push({ from: at, insert: `${underNote ? '\n' : ''}[^${number}]` });
+  const underNote = !here.text.replace(/^[ \t>]*/, '').trim() && here.number > 1 && defs.some((d) => doc.lineAt(d.end).number === here.number - 1);
+  changes.push({ from: underNote ? here.to : at, insert: `${underNote ? '\n' : ''}[^${number}]` });   // after the line's `>`, if it has one
   const text = `[^${number}]: `;
   const slot = noteSlot(defs, map, number);
   // A note beside another starts its line the way that one does (inside a quote, say).

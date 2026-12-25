@@ -105,8 +105,14 @@ assert.equal(apply(S, renumber(l.refs, l.defs, numbering(l.refs, l.defs).map)), 
 const I = 'x[^2]\n\n[^1]: A[^3]\n[^2]: B[^4]\n';
 l = list(I);
 const i1 = apply(I, renumber(l.refs, l.defs, numbering(l.refs, l.defs).map));
-assert.equal(i1, 'x[^1]\n\n[^1]: B[^2]\n[^4]: A[^3]\n');
+assert.equal(i1, 'x[^1]\n\n[^1]: B[^2]\n[^3]: A[^4]\n');
 l = list(i1);
+assert.deepEqual(renumber(l.refs, l.defs, numbering(l.refs, l.defs).map), []);
+// Two notes the text never reaches that refer to each other: settled after one run.
+const M = 'text[^1]\n\n[^1]: one\n[^2]: orphan, see[^3]\n[^3]: other, see[^2]';
+l = list(M);
+const m1 = apply(M, renumber(l.refs, l.defs, numbering(l.refs, l.defs).map));
+l = list(m1);
 assert.deepEqual(renumber(l.refs, l.defs, numbering(l.refs, l.defs).map), []);
 // A fixed note (in a quote) is renamed where it stands and the others are sorted around it.
 const Q = 'a[^2] b[^1] c[^3]\n\n> [^1]: quoted\n> second\n\n[^3]: three\n[^2]: two';

@@ -78,9 +78,13 @@ export function numbering(refs, defs, at = null) {
     take(r.label);
   }
   if (at !== null && number === null) number = map.size + 1;
-  for (let i = 0; i < order.length; i++) for (const d of defs) if (d.label === order[i]) for (const r of inner.get(d) || []) take(r.label);
-  for (const rs of inner.values()) for (const r of rs) take(r.label);
-  for (const d of defs) take(d.label);
+  // After each number given out, the references inside that note are followed before
+  // anything else, so no number ever depends on where a note that can move happens to stand.
+  let i = 0;
+  const follow = () => { for (; i < order.length; i++) for (const d of defs) if (d.label === order[i]) for (const r of inner.get(d) || []) take(r.label); };
+  follow();
+  for (const d of defs) if (!numeric(d.label)) { for (const r of inner.get(d) || []) take(r.label); follow(); }
+  for (const d of defs) { take(d.label); follow(); }
   return { map, number };
 }
 
