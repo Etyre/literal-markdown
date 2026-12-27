@@ -149,14 +149,21 @@ body { background: var(--bg); color: var(--fg); font-family: var(--prose-font); 
 /* A table. The cells are boxes of their column's width (set inline by renderer.js) and each
    pipe is the 1px rule between two of them. Borders, not margins: see the note on headings. */
 .cm-editor .cm-content .lm-trow { white-space: pre; }
+/* text-indent: a list item's hanging indent is inherited and would pull the text out of its box. */
+.lm-tcell, .lm-tpipe { text-indent: 0; }
 .lm-tcell { display: inline-block; vertical-align: top; box-sizing: content-box; white-space: pre; padding: 3px 6px; border-bottom: 1px solid var(--guide); }
 .lm-tpipe { display: inline-block; vertical-align: top; box-sizing: content-box; width: 1px; overflow: hidden; white-space: pre; padding: 3px 0; color: transparent; background: var(--guide); border-bottom: 1px solid var(--guide); }
 .lm-thead .lm-tcell { font-weight: 600; background: var(--code-bg); border-top: 1px solid var(--guide); }
 .lm-thead .lm-tpipe { border-top: 1px solid var(--guide); }
 .lm-trule .lm-tcell { overflow: hidden; }   /* its dashes are cut to the column, never the other way round */
 /* The |---| line: a thin band until the cursor is on it, then its text. */
-.lm-trule:not(.lm-tshown) { font-size: 2px; line-height: 1; }
-.lm-trule:not(.lm-tshown) .lm-tcell, .lm-trule:not(.lm-tshown) .lm-tpipe { color: transparent; padding-top: 0; padding-bottom: 0; }
+/* The line keeps its font size, so that an indent in front of the table is as wide here as on the other rows. */
+.cm-editor .cm-content .lm-trule:not(.lm-tshown) { line-height: 0; }
+.lm-trule:not(.lm-tshown) .lm-tcell, .lm-trule:not(.lm-tshown) .lm-tpipe { font-size: 2px; line-height: 1; color: transparent; padding-top: 0; padding-bottom: 0; }
+.lm-trule:not(.lm-tshown) .lm-indent { vertical-align: top; line-height: 0; }
+.lm-trule:not(.lm-tshown) .lm-indent .lvl { height: 3px; }
+/* CodeMirror puts an invisible image 1em high on each side of a widget; here it would be the tallest thing on the line. */
+.lm-trule:not(.lm-tshown) .cm-widgetBuffer { height: 3px; }
 .lm-trule.lm-tshown .lm-tcell { color: var(--muted); font-family: var(--mono-font); font-size: 0.88em; }
 .lm-olmark { display: inline-block; color: var(--muted); font-variant-numeric: tabular-nums; -webkit-user-select: none; }
 .lm-check { appearance: none; -webkit-appearance: none; width: 1em; height: 1em; margin: 0; vertical-align: -0.1em; border: 1.5px solid var(--muted); border-radius: 3px; background: var(--bg); cursor: pointer; }

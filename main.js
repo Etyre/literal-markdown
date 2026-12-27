@@ -279,6 +279,12 @@ function createWindow(initial = {}) {
     let link = null, inDoc = false, inTable = false;
     try { ({ link, inDoc, inTable } = await win.webContents.executeJavaScript('window.literalContext ? window.literalContext() : { link: null, inDoc: false, inTable: false }')); } catch {}
     if (win.isDestroyed()) return;
+    // The commands below are about the place that was clicked: see literalAtClick.
+    const atClick = async (name, always) => {
+      if (win.isDestroyed()) return;
+      try { await win.webContents.executeJavaScript(`window.literalAtClick && window.literalAtClick(${always})`); } catch {}
+      if (!win.isDestroyed()) win.webContents.send('menu', name);
+    };
     const items = [];
     if (link) items.push({ label: link.startsWith('literal-footnote-back:') ? 'Back to the Text' : link.startsWith('literal-footnote:') ? 'Go to Footnote' : 'Open Link', click: () => { if (!win.isDestroyed()) win.webContents.send('follow-link', link); } });
     if (params.misspelledWord) {
@@ -292,12 +298,12 @@ function createWindow(initial = {}) {
     // its other end, and the command would only do the same.
     if (inDoc && !(link && link.startsWith('literal-footnote'))) {
       if (items.length) items.push({ type: 'separator' });
-      items.push({ label: 'Insert Footnote', click: () => { if (!win.isDestroyed()) win.webContents.send('menu', 'footnote'); } });
+      items.push({ label: 'Insert Footnote', click: () => atClick('footnote', false) });
     }
     // Tables: in one, the commands that change it (they act on the cell the cursor is in,
     // which the right-click has just put there); elsewhere, the way to start one.
     if (inDoc) {
-      const cmd = (label, name) => ({ label, click: () => { if (!win.isDestroyed()) win.webContents.send('menu', name); } });
+      const cmd = (label, name) => ({ label, click: () => atClick(name, inTable) });
       if (inTable) items.push({ type: 'separator' }, cmd('Add Row Above', 'table-row-above'), cmd('Add Row Below', 'table-row-below'), cmd('Add Column Left', 'table-col-left'), cmd('Add Column Right', 'table-col-right'), { type: 'separator' }, cmd('Delete Row', 'table-delete-row'), cmd('Delete Column', 'table-delete-col'));
       else items.push(cmd('Insert Table', 'table-insert'));
     }

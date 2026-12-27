@@ -126,6 +126,14 @@ class ImageWidget extends WidgetType {
   ignoreEvent() { return false; }
 }
 
+// The box of a table cell that has no text at all (`||`), so that the rest of its row stays in its columns.
+class EmptyCellWidget extends WidgetType {
+  constructor(style) { super(); this.style = style; }
+  eq(o) { return o.style === this.style; }
+  toDOM() { const s = document.createElement('span'); s.className = 'lm-tcell'; s.style.cssText = this.style; s.textContent = '\u200b'; return s; }
+  ignoreEvent() { return false; }
+}
+
 // The small arrow after a footnote's note: one click goes back to where the text refers to it.
 class BackWidget extends WidgetType {
   constructor(label) { super(); this.label = label; }
@@ -320,15 +328,19 @@ function buildDecorations(view) {
     const widths = [];
     for (const r of rows) {
       if (r === rule) continue;
-      r.cells.forEach((c, i) => { widths[i] = Math.max(widths[i] || 0, textWidth(view, r.text.slice(c.from, c.to), r.kind === 'TableHeader')); });
+      // Measured as bold, the widest the text can be drawn; inline code is in a wider font
+      // again and has padding of its own.
+      r.cells.forEach((c, i) => { const t = r.text.slice(c.from, c.to); widths[i] = Math.max(widths[i] || 0, textWidth(view, t, true) * (t.includes('`') ? 1.3 : 1) + (t.includes('`') ? 8 : 0)); });
     }
     for (const r of rows) {
       const shown = r === rule && touches(r.line.from, r.line.to);
       decos.push(lineCls(`lm-trow${r.kind === 'TableHeader' ? ' lm-thead' : ''}${r === rule ? (shown ? ' lm-trule lm-tshown' : ' lm-trule') : ''}`).range(r.line.from));
       for (const p of r.pipes) decos.push(mark('lm-tpipe').range(r.from + p, r.from + p + 1));
       r.cells.forEach((c, i) => {
-        if (c.to <= c.from) return;
-        decos.push(Decoration.mark({ class: 'lm-tcell', attributes: { style: `${r === rule ? 'width' : 'min-width'}:${Math.ceil(widths[i] || 0) + 2}px;text-align:${align[i] || 'left'}` } }).range(r.from + c.from, r.from + c.to));
+        const style = `${r === rule ? 'width' : 'min-width'}:${Math.ceil(widths[i] || 0) + 2}px;text-align:${align[i] || 'left'}`;
+        // A cell with nothing at all between its pipes cannot carry a mark; an empty box stands in.
+        if (c.to <= c.from) { decos.push(Decoration.widget({ widget: new EmptyCellWidget(style), side: -1 }).range(r.from + c.from)); return; }
+        decos.push(Decoration.mark({ class: 'lm-tcell', attributes: { style } }).range(r.from + c.from, r.from + c.to));
       });
     }
   };
@@ -1299,6 +1311,14 @@ function makeState(text) {
       EditorView.updateListener.of((u) => {
         if (u.docChanged) setDirty(u.state.doc.toString() !== current.savedText);
         if (u.docChanged || u.selectionSet) updateStatus();
+        // A table wider than the window scrolls the editor sideways while the cursor is in it.
+        // Nothing scrolls it back when the cursor leaves, and every other line would stay cut
+        // off on the left.
+        if (u.selectionSet && u.view.scrollDOM.scrollLeft > 0) {
+          let inTable = false;
+          for (let n = syntaxTree(u.state).resolveInner(u.state.selection.main.head, 0); n; n = n.parent) if (n.name === 'Table') inTable = true;
+          if (!inTable) requestAnimationFrame(() => { u.view.scrollDOM.scrollLeft = 0; });
+        }
         if (u.docChanged) scheduleOutline(); else if (u.selectionSet) markOutlineActive();
         for (const tr of u.transactions) for (const ef of tr.effects) if (ef.is(setSearchQuery)) saveFindDraft(ef.value);
       }),
@@ -1434,15 +1454,31 @@ function linkAtPoint(x, y, target) {
 // for this; the page's contextmenu event always comes first.
 // It also says whether the click was in the document, where Insert Footnote makes sense
 // (the sidebar and the Find field are in the same page).
-let contextLink = null, contextInDoc = false, contextInTable = false;
+let contextLink = null, contextInDoc = false, contextInTable = false, contextPos = null;
 document.addEventListener('contextmenu', (e) => {
   const link = view && linkAtPoint(e.clientX, e.clientY, e.target);
   contextLink = link ? link.url : null;
   contextInDoc = !!(view && e.target && e.target.closest && e.target.closest('.cm-content'));
   contextInTable = false;
   const pos = contextInDoc ? view.posAtCoords({ x: e.clientX, y: e.clientY }) : null;
+  contextPos = pos;
   if (pos != null) for (let n = syntaxTree(view.state).resolveInner(pos, 0); n; n = n.parent) if (n.name === 'Table') contextInTable = true;
 }, true);
+// A command chosen from that menu is about the place that was clicked. A right-click usually
+// leaves the cursor there, but not always (a click inside a selection keeps the selection,
+// and a click on empty space may not move it), and a table command on a cursor somewhere
+// else would change a different table. `always` is for those: they take the clicked cell
+// even from inside a selection.
+window.literalAtClick = (always) => {
+  if (!view || contextPos == null) return;
+  const pos = Math.min(contextPos, view.state.doc.length), s = view.state.selection.main;
+  if (always) { if (!(s.empty && s.head === pos)) view.dispatch({ selection: { anchor: pos }, userEvent: 'select' }); return; }
+  if (pos >= s.from && pos <= s.to) return;
+  // Not in the middle of the word that was clicked: after it, where macOS's own right-click
+  // selection of the word would have left the end of the selection.
+  const word = view.state.wordAt(pos);
+  view.dispatch({ selection: { anchor: word ? word.to : pos }, userEvent: 'select' });
+};
 window.literalContext = () => { const c = { link: contextLink, inDoc: contextInDoc, inTable: contextInTable }; contextLink = null; contextInDoc = contextInTable = false; return c; };
 
 // =====================================================================
@@ -1919,8 +1955,8 @@ function setOutline(visible) {
 let rawOn = false;
 function applyRaw(on) {
   rawOn = on;
+  view.dom.classList.toggle('raw-mode', on);   // first: drawing a table reads the font, and Raw has its own
   view.dispatch({ effects: viewMode.reconfigure(on ? [] : rendered) });
-  view.dom.classList.toggle('raw-mode', on);
   $('mode-rendered').classList.toggle('active', !on);
   $('mode-raw').classList.toggle('active', on);
   $('mode-rendered').setAttribute('aria-checked', String(!on));
