@@ -40,6 +40,18 @@ export function splitRow(text) {
 }
 
 // Which cell of a row a column of its text (after the prefix) falls in.
+// Where a row's pipes and cells are, as offsets into its text (the row's own text, after any
+// quote marker). A cell runs from one pipe to the next, padding included; what stands before
+// an opening pipe or after a closing one is not a cell.
+export function rowParts(text) {
+  const at = pipes(text), cells = [];
+  let from = 0;
+  for (const p of [...at, text.length]) { cells.push({ from, to: p }); from = p + 1; }
+  if (at.length && trim(text.slice(0, at[0])) === '') cells.shift();
+  if (at.length && cells.length && trim(text.slice(at[at.length - 1] + 1)) === '') cells.pop();
+  return { pipes: at, cells };
+}
+
 export function cellAt(text, col) {
   const lead = /^[ \t]*/.exec(text)[0].length;
   const n = pipes(text).filter((p) => p < col).length;

@@ -14,7 +14,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, ensureSyntaxTree, indentUnit } from '@codemirror/language';
 import { merge3, keepDroppedSides, joinTouching, isConflictMarker, CONFLICT_START } from './merge.js';
 import { footnotes, numbering, relabel, renumber, noteSlot } from './footnote.js';
-import { prefixOf, cellAt, parseTable, formatTable, emptyTable, rowsFromText, addRow, removeRow } from './table.js';
+import { prefixOf, cellAt, rowParts, parseTable, formatTable, emptyTable, rowsFromText, addRow, removeRow } from './table.js';
 
 const api = window.literal;
 const INDENT = '  ';
@@ -248,6 +248,27 @@ function edgeQuotes(node) {
   return n;
 }
 
+// How wide a piece of text is in the document's font, for sizing table columns. Measured on
+// a canvas, so it costs no layout; the font is read from the editor once per zoom level.
+const measure = { ctx: null, font: '', key: '', cache: new Map() };
+function textWidth(view, text, bold) {
+  if (!measure.ctx) measure.ctx = document.createElement('canvas').getContext('2d');
+  const key = `${window.devicePixelRatio}|${document.documentElement.style.zoom || ''}`;
+  if (!measure.font || measure.key !== key) {
+    const cs = getComputedStyle(view.contentDOM);
+    measure.font = `${cs.fontSize} ${cs.fontFamily}`; measure.key = key; measure.cache.clear();
+  }
+  const id = (bold ? 'b' : 'n') + text;
+  let w = measure.cache.get(id);
+  if (w === undefined) {
+    measure.ctx.font = `${bold ? '600' : '400'} ${measure.font}`;
+    w = measure.ctx.measureText(text).width;
+    if (measure.cache.size > 5000) measure.cache.clear();
+    measure.cache.set(id, w);
+  }
+  return w;
+}
+
 function buildDecorations(view) {
   const { state } = view;
   const doc = state.doc;
@@ -277,6 +298,40 @@ function buildDecorations(view) {
     hideMark(from, end, shown);
   };
   const restOfLine = (pos) => { const l = doc.lineAt(pos); return l.text.slice(pos - l.from); };
+
+  // A table is drawn as a grid without changing a character of it. Each cell (the text
+  // between two pipes, padding and all) becomes a box as wide as the widest cell of its
+  // column, so the columns line up whether or not the source is padded to line up, and each
+  // pipe is drawn as the one-pixel rule between two boxes: it is still there to step over
+  // and delete. The `|---|` line is a thin band under the heading until the cursor is on it.
+  const drawn = new Set();   // a table in two visible ranges is drawn once
+  const drawTable = (table) => {
+    if (drawn.has(table.from)) return;
+    drawn.add(table.from);
+    const rows = [];
+    for (let ch = table.firstChild; ch; ch = ch.nextSibling) {
+      if (!/^Table(Header|Delimiter|Row)$/.test(ch.name)) continue;   // a quoted table's `>` marks are children too
+      const line = doc.lineAt(ch.from), text = line.text.slice(ch.from - line.from);
+      rows.push({ kind: ch.name, line, from: ch.from, text, ...rowParts(text) });
+    }
+    const rule = rows.find((r) => r.kind === 'TableDelimiter');
+    if (!rule || rows.length > 2000) return;
+    const align = rule.cells.map((c) => { const m = rule.text.slice(c.from, c.to).trim(); return m.startsWith(':') && m.endsWith(':') && m.length > 1 ? 'center' : m.endsWith(':') ? 'right' : 'left'; });
+    const widths = [];
+    for (const r of rows) {
+      if (r === rule) continue;
+      r.cells.forEach((c, i) => { widths[i] = Math.max(widths[i] || 0, textWidth(view, r.text.slice(c.from, c.to), r.kind === 'TableHeader')); });
+    }
+    for (const r of rows) {
+      const shown = r === rule && touches(r.line.from, r.line.to);
+      decos.push(lineCls(`lm-trow${r.kind === 'TableHeader' ? ' lm-thead' : ''}${r === rule ? (shown ? ' lm-trule lm-tshown' : ' lm-trule') : ''}`).range(r.line.from));
+      for (const p of r.pipes) decos.push(mark('lm-tpipe').range(r.from + p, r.from + p + 1));
+      r.cells.forEach((c, i) => {
+        if (c.to <= c.from) return;
+        decos.push(Decoration.mark({ class: 'lm-tcell', attributes: { style: `${r === rule ? 'width' : 'min-width'}:${Math.ceil(widths[i] || 0) + 2}px;text-align:${align[i] || 'left'}` } }).range(r.from + c.from, r.from + c.to));
+      });
+    }
+  };
 
   const tree = syntaxTree(state);
   for (const { from, to } of view.visibleRanges) {
@@ -440,7 +495,7 @@ function buildDecorations(view) {
           }
           return false;
         } else if (n === 'Table') {
-          linesOf(node.from, node.to, 'lm-table');
+          drawTable(node.node);   // and keep descending: cells have bold, links and code of their own
         } else if (n === 'HorizontalRule') {
           const l = doc.lineAt(node.from);
           if (touches(l.from, l.to)) decos.push(mark('lm-hr-line').range(node.from, node.to));
@@ -1379,13 +1434,16 @@ function linkAtPoint(x, y, target) {
 // for this; the page's contextmenu event always comes first.
 // It also says whether the click was in the document, where Insert Footnote makes sense
 // (the sidebar and the Find field are in the same page).
-let contextLink = null, contextInDoc = false;
+let contextLink = null, contextInDoc = false, contextInTable = false;
 document.addEventListener('contextmenu', (e) => {
   const link = view && linkAtPoint(e.clientX, e.clientY, e.target);
   contextLink = link ? link.url : null;
   contextInDoc = !!(view && e.target && e.target.closest && e.target.closest('.cm-content'));
+  contextInTable = false;
+  const pos = contextInDoc ? view.posAtCoords({ x: e.clientX, y: e.clientY }) : null;
+  if (pos != null) for (let n = syntaxTree(view.state).resolveInner(pos, 0); n; n = n.parent) if (n.name === 'Table') contextInTable = true;
 }, true);
-window.literalContext = () => { const c = { link: contextLink, inDoc: contextInDoc }; contextLink = null; contextInDoc = false; return c; };
+window.literalContext = () => { const c = { link: contextLink, inDoc: contextInDoc, inTable: contextInTable }; contextLink = null; contextInDoc = contextInTable = false; return c; };
 
 // =====================================================================
 // Files, sidebar, status

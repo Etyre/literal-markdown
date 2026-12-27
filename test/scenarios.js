@@ -352,15 +352,43 @@ module.exports = async (t) => {
   check('one undo takes a table command back', await doc(), small);
   await setDoc('', 0); await wait(200);
 
-  // ---- Mouse helpers, for footnotes and links
+  // ---- Mouse helpers, for tables, footnotes and links
   // A mouse event of the given type on the character at a document position.
   const mouse = (type, pos, dx = 2) => ev(`(() => { const c = literalView.coordsAtPos(${pos}), x = c.left + ${dx}, y = (c.top + c.bottom) / 2, el = document.elementFromPoint(x, y); const send = (type, detail) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, detail })); if ('${type}' === 'dblclick') { send('mousedown', 1); send('mouseup', 1); send('mousedown', 2); send('mouseup', 2); send('dblclick', 2); } else send('${type}', 1); })()`);
   // Real presses at a fixed point of the window: where the character at pos is now.
   const pointOf = (pos) => ev(`(() => { const c = literalView.coordsAtPos(${pos}); return { x: Math.round(c.left + 3), y: Math.round((c.top + c.bottom) / 2) }; })()`);
   const press = async (at, clickCount, types = ['mouseDown', 'mouseUp']) => { for (const type of types) t.win.webContents.sendInputEvent({ type, x: at.x, y: at.y, button: 'left', clickCount }); await wait(250); };
   const rightClickAll = async (pos, params = {}) => { t.popups.length = 0; await mouse('contextmenu', pos); t.win.webContents.emit('context-menu', {}, { misspelledWord: '', dictionarySuggestions: [], ...params }); await wait(200); return t.popups.length ? t.popups[0].items.map((i) => i.type === 'separator' ? '-' : i.label) : null; };
-  // The same without Insert Footnote, which every right-click in the document ends with.
-  const rightClick = async (pos, params) => { const all = await rightClickAll(pos, params); const rest = all && all[all.length - 1] === 'Insert Footnote' ? all.slice(0, all.length > 1 ? -2 : -1) : all; return rest && rest.length ? rest : null; };
+  // The same without Insert Footnote and the table entries, which every right-click in the document ends with.
+  const rightClick = async (pos, params) => { const all = await rightClickAll(pos, params); const cut = all ? all.indexOf('Insert Footnote') : -1; const rest = cut < 0 ? (all && all[all.length - 1] === 'Insert Table' ? all.slice(0, -1) : all) : all.slice(0, Math.max(0, cut - 1)); return rest && rest.length ? rest : null; };
+
+  // ---- Tables are drawn as a grid, and can be changed from the right-click menu
+  const RAG = 'before\n\n| a | b |\n|---|:-:|\n| something longer | x |\n|**bold**|y|\n\nafter';
+  await setDoc(RAG, 0); await wait(400);
+  const cellBoxes = () => ev(`[...literalView.contentDOM.querySelectorAll('.lm-trow')].map((r) => [...r.querySelectorAll('.lm-tcell')].map((c) => Math.round(c.getBoundingClientRect().left) + ':' + Math.round(c.getBoundingClientRect().width)))`);
+  let boxes = await cellBoxes();
+  check('every row of a table is drawn as cells', boxes.map((r) => r.length), [2, 2, 2, 2]);
+  check('whose columns line up though the source does not', [new Set(boxes.map((r) => r[0])).size, new Set(boxes.map((r) => r[1])).size], [1, 1]);
+  check('without changing the text', await doc(), RAG);
+  check('the rule line is a thin band', await ev(`document.querySelector('.lm-trule').getBoundingClientRect().height < 8`), true);
+  await select(RAG.indexOf('|---') + 2); await wait(300);
+  boxes = await cellBoxes();
+  check('which shows its text with the cursor on it, columns still in line', [await ev(`document.querySelector('.lm-trule').getBoundingClientRect().height > 15`), new Set(boxes.map((r) => r[0])).size, new Set(boxes.map((r) => r[1])).size], [true, 1, 1]);
+  check('a centred column is centred', await ev(`[...document.querySelectorAll('.lm-trow')][2].querySelectorAll('.lm-tcell')[1].style.textAlign`), 'center');
+  check('bold in a cell is still drawn', await ev(`!!document.querySelector('.lm-trow .lm-strong')`), true);
+  await ev(`document.getElementById('mode-raw').click()`); await wait(300);
+  check('Raw shows the source', await ev(`document.querySelectorAll('.lm-tcell').length`), 0);
+  await ev(`document.getElementById('mode-rendered').click()`); await wait(300);
+  await select(RAG.indexOf('something'));
+  check('right-click in a table offers its commands', await rightClickAll(RAG.indexOf('something')), ['Insert Footnote', '-', 'Add Row Above', 'Add Row Below', 'Add Column Left', 'Add Column Right', '-', 'Delete Row', 'Delete Column']);
+  t.popups[0].items.find((i) => i.label === 'Add Column Right').click(); await wait(300);
+  check('Add Column Right from that menu', await doc(), 'before\n\n| a                |     |  b  |\n| ---------------- | --- | :-: |\n| something longer |     |  x  |\n| **bold**         |     |  y  |\n\nafter');
+  await rightClickAll(RAG.indexOf('something')); t.popups[0].items.find((i) => i.label === 'Delete Row').click(); await wait(300);
+  check('Delete Row from that menu', await doc(), 'before\n\n| a        |     |  b  |\n| -------- | --- | :-: |\n| **bold** |     |  y  |\n\nafter');
+  await setDoc('before\n\nafter', 7); await rightClickAll(2); t.popups[0].items.find((i) => i.label === 'Insert Table').click(); await wait(300);
+  check('right-click outside a table offers Insert Table', (await doc()).includes('| Column 1 | Column 2 | Column 3 |'), true);
+  await setDoc('| a |\n|---|\n||\n\n| x\n|-\n\n> | q |\n> |---|\n> | 1 | 2 | 3 |', 0); await wait(400);
+  check('odd tables do not stop Rendered mode', await ev(`document.querySelectorAll('.lm-trow').length`), 6);   // the middle one is not a table to the parser
 
   // ---- Footnotes
   const lineText = (n) => ev(`literalView.contentDOM.querySelectorAll('.cm-line')[${n}].textContent`);
@@ -445,11 +473,11 @@ module.exports = async (t) => {
   await setDoc('Text[^1]\n\n[^1]: note\n', 21); await menu('footnote');
   check('on the empty line under the notes the reference keeps clear of them', await doc(), 'Text[^1]\n\n[^1]: note\n[^2]: \n\n[^2]');
   await setDoc('hello world\n\nsee [site](https://example.com/a)', 5); await wait(300);
-  check('right-click in the text offers Insert Footnote', await rightClickAll(2), ['Insert Footnote']);
+  check('right-click in the text offers Insert Footnote', await rightClickAll(2), ['Insert Footnote', 'Insert Table']);
   t.popups[0].items[0].click(); await wait(300);
   check('which puts one at the cursor', await doc(), 'hello[^1] world\n\nsee [site](https://example.com/a)\n\n[^1]: ');
-  check('after Open Link on a link, and after the spelling', [await rightClickAll(24), await rightClickAll(12, { misspelledWord: 'world', dictionarySuggestions: ['word'] })], [['Open Link', '-', 'Insert Footnote'], ['word', '-', 'Add to Dictionary', '-', 'Insert Footnote']]);
-  check('not on a footnote, which has its own entry', await rightClickAll(7), ['Go to Footnote']);
+  check('after Open Link on a link, and after the spelling', [await rightClickAll(24), await rightClickAll(12, { misspelledWord: 'world', dictionarySuggestions: ['word'] })], [['Open Link', '-', 'Insert Footnote', 'Insert Table'], ['word', '-', 'Add to Dictionary', '-', 'Insert Footnote', 'Insert Table']]);
+  check('not on a footnote, which has its own entry', await rightClickAll(7), ['Go to Footnote', 'Insert Table']);
   t.popups.length = 0;
   await ev(`document.getElementById('outline').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`); win.webContents.emit('context-menu', {}, { misspelledWord: '', dictionarySuggestions: [] }); await wait(200);
   check('and not outside the document', t.popups.length, 0);

@@ -276,8 +276,8 @@ function createWindow(initial = {}) {
   // Right-click: Open Link on a link, and on a misspelled word the spellchecker's suggestions,
   // then Add to Dictionary. The page knows whether the click was on a link (renderer.js).
   win.webContents.on('context-menu', async (_e, params) => {
-    let link = null, inDoc = false;
-    try { ({ link, inDoc } = await win.webContents.executeJavaScript('window.literalContext ? window.literalContext() : { link: null, inDoc: false }')); } catch {}
+    let link = null, inDoc = false, inTable = false;
+    try { ({ link, inDoc, inTable } = await win.webContents.executeJavaScript('window.literalContext ? window.literalContext() : { link: null, inDoc: false, inTable: false }')); } catch {}
     if (win.isDestroyed()) return;
     const items = [];
     if (link) items.push({ label: link.startsWith('literal-footnote-back:') ? 'Back to the Text' : link.startsWith('literal-footnote:') ? 'Go to Footnote' : 'Open Link', click: () => { if (!win.isDestroyed()) win.webContents.send('follow-link', link); } });
@@ -293,6 +293,13 @@ function createWindow(initial = {}) {
     if (inDoc && !(link && link.startsWith('literal-footnote'))) {
       if (items.length) items.push({ type: 'separator' });
       items.push({ label: 'Insert Footnote', click: () => { if (!win.isDestroyed()) win.webContents.send('menu', 'footnote'); } });
+    }
+    // Tables: in one, the commands that change it (they act on the cell the cursor is in,
+    // which the right-click has just put there); elsewhere, the way to start one.
+    if (inDoc) {
+      const cmd = (label, name) => ({ label, click: () => { if (!win.isDestroyed()) win.webContents.send('menu', name); } });
+      if (inTable) items.push({ type: 'separator' }, cmd('Add Row Above', 'table-row-above'), cmd('Add Row Below', 'table-row-below'), cmd('Add Column Left', 'table-col-left'), cmd('Add Column Right', 'table-col-right'), { type: 'separator' }, cmd('Delete Row', 'table-delete-row'), cmd('Delete Column', 'table-delete-col'));
+      else items.push(cmd('Insert Table', 'table-insert'));
     }
     // At the click, not wherever the pointer has drifted to while the page was asked.
     if (items.length) Menu.buildFromTemplate(items).popup({ window: win, x: params.x, y: params.y });
