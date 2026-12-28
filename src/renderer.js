@@ -14,7 +14,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, ensureSyntaxTree, indentUnit } from '@codemirror/language';
 import { merge3, keepDroppedSides, joinTouching, isConflictMarker, CONFLICT_START } from './merge.js';
 import { footnotes, numbering, relabel, renumber, noteSlot } from './footnote.js';
-import { listsFromHtml } from './paste.js';
+import { listsFromHtml, DOCS_CLIP, FOOTNOTE_MARK } from './paste.js';
 import { prefixOf, cellAt, rowParts, parseTable, formatTable, emptyTable, rowsFromText, addRow, removeRow } from './table.js';
 
 const api = window.literal;
@@ -911,11 +911,15 @@ function pasteLists(view, lines) {
   const state = view.state, doc = state.doc, sel = state.selection.main;
   const line = doc.lineAt(sel.from);
   if (inCode(state, line) || tableAt(state)) return false;
-  for (let nd = wholeTree(state).resolveInner(sel.from, -1); nd; nd = nd.parent) if (/^(InlineCode|URL|LinkTitle|LinkLabel|LinkReference|HTMLBlock|CommentBlock|HTMLTag|Comment)$/.test(nd.name)) return false;
+  for (let nd = wholeTree(state).resolveInner(sel.from, -1); nd; nd = nd.parent) {
+    if (/^(LinkReference|HTMLBlock|CommentBlock)$/.test(nd.name)) return false;
+    // (Strictly inside: the cursor just after a link or a piece of code is not in it.)
+    if (/^(InlineCode|URL|LinkTitle|LinkLabel|HTMLTag|Comment|Link|Image)$/.test(nd.name) && sel.from > nd.from && sel.from < nd.to) return false;
+  }
   const QUOTE = /^(?:[ \t]*>)*[ \t]*/, ITEM = /^(?:[-*+]|\d+[.)])(?:[ \t]|$)/;
   const text = (l) => l.text.slice(QUOTE.exec(l.text)[0].length);   // a line without its indent and quote markers
   const before = line.text.slice(0, sel.from - line.from);
-  const listFirst = /^(?:- |\d+\. )/.test(lines[0]), listLast = /^[ \t]*(?:- |\d+\. )/.test(lines[lines.length - 1]) || lines[lines.length - 1].startsWith(' ');
+  const listFirst = !!lines.listFirst, listLast = !!lines.listLast;   // whether it starts, and ends, with a list item
   const m = /^((?:[ \t]*>)*[ \t]*)((?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?$/.exec(before);
   let from = sel.from, lead, head = '', marker = '';
   if (m) {
@@ -926,14 +930,25 @@ function pasteLists(view, lines) {
       // A list straight under a line of text is not always a list: "5." cannot interrupt a
       // paragraph, and "- " under one makes it a heading when the item is empty.
       const prev = text(doc.line(line.number - 1));
-      if (prev.trim() && !ITEM.test(prev)) head = `\n${lead}`;
+      if (prev.trim() && !ITEM.test(prev)) { from = line.from + lead.trimEnd().length; head = `\n${lead}`; }   // (the line left empty keeps no trailing space)
     }
   } else {
     lead = QUOTE.exec(line.text)[0];
     if (listFirst) head = ITEM.test(text(line)) ? `\n${lead}` : `\n${lead.trimEnd()}\n${lead}`;
   }
   const gap = lead.trimEnd();
-  const body = lines.map((l, i) => (i === 0 ? l : l ? lead + l : gap)).join('\n');
+  let body = lines.map((l, i) => (i === 0 ? l : l ? lead + l : gap)).join('\n');
+  // Footnotes that came with the paste (Google Docs). They get numbers after the ones in use,
+  // their notes go at the end of the document, and then all are renumbered by where they are.
+  let notes = '';
+  if (lines.notes && lines.notes.length) {
+    const { refs, defs } = footnoteList(state, wholeTree(state));
+    let top = 0;
+    for (const f of [...refs, ...defs]) if (/^\d+$/.test(f.label)) top = Math.max(top, +f.label);
+    const label = new Map(lines.notes.map((x, i) => [String(x.n), top + 1 + i]));
+    body = body.replace(new RegExp(`${FOOTNOTE_MARK}(\\d+)${FOOTNOTE_MARK}`, 'g'), (_, k) => label.get(k));
+    notes = lines.notes.map((x) => `[^${label.get(String(x.n))}]: ${x.lines.join('\n    ')}`).join('\n');
+  }
   // Text after the pasted list, on this line or the next, would be read as more of the last
   // item if it came straight under it: it gets a blank line first. What was after the cursor
   // on an empty item keeps that item's marker.
@@ -943,7 +958,20 @@ function pasteLists(view, lines) {
   else if (rest.trim()) tail = marker ? `\n${lead}${marker}` : ITEM.test(rest.trimStart()) ? `\n${lead}` : `\n${gap}\n${lead}`;
   else if (listLast && lastLine.number < doc.lines) { const next = text(doc.line(lastLine.number + 1)); if (next.trim() && !ITEM.test(next)) tail = `\n${gap}`; }
   const cursor = from + head.length + body.length;
-  view.dispatch({ changes: { from, to: sel.to, insert: head + body + tail }, selection: { anchor: cursor }, scrollIntoView: true, userEvent: 'input.paste' });
+  // The notes go after the last text of the document, straight under its notes if it ends in them.
+  const end = doc.length - /\s*$/.exec(doc.sliceString(Math.max(0, doc.length - 2000)))[0].length;
+  const underNotes = notes && footnoteList(state, wholeTree(state)).defs.some((d) => d.end >= end);
+  const atEnd = sel.to >= end;
+  const changes = [{ from, to: sel.to, insert: head + body + tail + (notes && atEnd ? `\n\n${notes}` : '') }];
+  if (notes && !atEnd) changes.push({ from: end, insert: (underNotes ? '\n' : '\n\n') + notes });
+  let tr = state.update({ changes, selection: { anchor: cursor } });
+  if (notes) {
+    // Renumbering is worked out on the document as pasted and made part of the same change, so the paste is one undo.
+    const after = tr.state, list = footnoteList(after, wholeTree(after));
+    const again = renumber(list.refs, list.defs.map((d) => ({ ...d, text: after.doc.sliceString(d.start, d.end), fixed: after.doc.lineAt(d.start).from !== d.start })), numbering(list.refs, list.defs).map);
+    if (again.length) { const more = after.changes(again); tr = state.update({ changes: tr.changes.compose(more), selection: { anchor: more.mapPos(cursor, 1) } }); }
+  }
+  view.dispatch({ changes: tr.changes, selection: tr.selection, scrollIntoView: true, userEvent: 'input.paste' });
   return true;
 }
 
@@ -1259,21 +1287,31 @@ function linkEndAt(x, y) {
   const state = view.state, pos = view.posAtCoords({ x, y });
   if (pos == null || pos === 0) return null;
   for (let n = syntaxTree(state).resolveInner(pos, -1); n; n = n.parent) {
-    if (n.name !== 'Link') continue;
+    // A footnote's `[^1]` is the same: the click lands before its hidden `]`.
+    const note = n.name === 'FootnoteReference';
+    if (n.name !== 'Link' && !note) continue;
     // The click lands somewhere among the hidden pieces: `]`, `(`, the address and `)` are hidden one by one.
-    const { textFrom, textTo } = linkParts(n);
-    if (linkTarget(state, n) === null || pos < textTo || pos >= n.to || textTo <= textFrom) return null;
-    const box = view.coordsForChar(textTo - 1);
-    if (!box || x <= box.right || y < box.top || y > box.bottom) return null;   // on the text itself, or on another row
+    const lo = note ? n.from + 1 : linkParts(n).textTo;
+    if ((!note && linkTarget(state, n) === null) || pos < lo || pos >= n.to) return null;
+    // Past the end of what is drawn, not on it. (Where the drawn text ends, not the box of its
+    // last character: that character can be hidden markup or a picture, and its box is not as tall as the line.)
+    const end = view.coordsAtPos(lo, -1);
+    if (!end || x <= end.left + 1) return null;
     // Only at the end of the line: closing `**` and the like may follow the link, text may not.
-    return /^[*_~\s]*$/.test(state.doc.sliceString(n.to, state.doc.lineAt(pos).to)) ? { from: pos, to: n.to } : null;
+    return /^[*_~\s]*$/.test(state.doc.sliceString(n.to, state.doc.lineAt(pos).to)) ? { lo, to: n.to } : null;
   }
   return null;
 }
+// Either end of the selection the press (or a drag or shift-click from it) makes, when it is
+// among the hidden pieces, is moved past them: a selection that ended there cut the link in two.
 const clickPastLink = EditorState.transactionFilter.of((tr) => {
-  const sel = tr.newSelection.main;
-  if (!endJump || tr.docChanged || !tr.isUserEvent('select.pointer') || tr.newSelection.ranges.length > 1 || !sel.empty || sel.head !== endJump.from) return tr;
-  return [tr, { selection: EditorSelection.cursor(endJump.to, -1) }];
+  if (!endJump) return tr;
+  if (tr.docChanged) { endJump = null; return tr; }
+  if (!tr.isUserEvent('select.pointer') || tr.newSelection.ranges.length > 1) return tr;
+  const sel = tr.newSelection.main, fix = (p) => (p >= endJump.lo && p < endJump.to ? endJump.to : p);
+  const anchor = fix(sel.anchor), head = fix(sel.head);
+  if (anchor === sel.anchor && head === sel.head) return tr;
+  return [tr, { selection: anchor === head ? EditorSelection.cursor(head, -1) : EditorSelection.range(anchor, head) }];
 });
 
 // Fonts and the active line are set here rather than in styles.css because
@@ -1413,7 +1451,7 @@ function makeState(text) {
           try {
             const cd = e.clipboardData, html = cd && cd.getData('text/html');
             if (!html || (cd.files && cd.files.length)) return false;
-            const lines = listsFromHtml(new DOMParser().parseFromString(html, 'text/html'), cd.getData('text/plain'));
+            const lines = listsFromHtml(new DOMParser().parseFromString(html, 'text/html'), cd.getData('text/plain'), cd.getData(DOCS_CLIP));
             if (!lines || !pasteLists(v, lines)) return false;
           } catch (err) { console.error('paste as list failed', err); return false; }
           e.preventDefault();
@@ -1430,7 +1468,8 @@ function makeState(text) {
         // slide a different link under the pointer before the second press lands.
         mousedown(e) {
           if (e.button !== 0) { pressed = null; return false; }
-          endJump = e.detail <= 1 && !(e.shiftKey || e.altKey || e.metaKey || e.ctrlKey) ? linkEndAt(e.clientX, e.clientY) : null;
+          // (A second press of a double-click keeps what the first found: by then the markup is showing and the point means something else.)
+          if (e.detail <= 1) endJump = e.altKey || e.metaKey || e.ctrlKey ? null : linkEndAt(e.clientX, e.clientY);
           if (e.detail <= 1) {
             const link = e.shiftKey || e.altKey || e.metaKey || e.ctrlKey ? null : linkAtPoint(e.clientX, e.clientY, e.target);
             pressed = link && !link.onAddress ? { url: link.url, x: e.clientX, y: e.clientY } : null;

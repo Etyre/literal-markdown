@@ -599,6 +599,41 @@ module.exports = async (t) => {
   check('an address copied as a link to itself is pasted as the address', await pasteInto('', 0, '<a href="https://d.example/path">https://d.example/path</a>', 'https://d.example/path'), 'https://d.example/path');
   check('plain text that has its links written out is pasted as it is', await pasteInto('', 0, '<p><a href="https://e.example">e</a> and <b>f</b></p>', '[e](https://e.example) and **f**'), '[e](https://e.example) and **f**');
   check('a link is not written into a code block', await pasteInto('```\n\n```', 4, '<a href="https://e.example">e</a>', 'e'), '```\ne\n```');
+  // Google Docs footnotes: not in the HTML at all, only in Docs' own form of the copy.
+  const docsClip = (text, marks, notes) => {
+    const styles = (at) => { const a = []; for (const [i, v] of at) a[i] = v; return [...a].map((x) => x || null); };
+    const related = {};
+    notes.forEach((n, i) => { related[`kix.n${i}`] = { dsl_spacers: `\u0003 ${n.text}\n`, dsl_styleslices: [{ stsl_type: 'link', stsl_styles: styles((n.links || []).flatMap(([from, to, url]) => [[from + 2, { lnks_link: { lnk_type: 0, ulnk_url: url } }], [to + 2, { lnks_link: null }]])) }] }; });
+    return JSON.stringify({ dih: 1, data: JSON.stringify({ resolved: { dsl_spacers: text, dsl_styleslices: [{ stsl_type: 'footnote', stsl_styles: styles(marks.map((m, i) => [m, { fs_id: `kix.n${i}` }])) }], dsl_relateddocslices: related } }) });
+  };
+  const pasteDocs = (html, clip) => ev(`(() => { const dt = new DataTransfer(); dt.setData('text/html', ${JSON.stringify(html)}); dt.setData('text/plain', 'x'); dt.setData('application/x-vnd.google-docs-document-slice-clip+wrapped', ${JSON.stringify(clip)}); literalView.contentDOM.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); return literalView.state.doc.toString(); })()`);
+  const DOCS_TEXT = 'Not for fun.#\nIn particular.## More.\n';
+  const DOCS_HTML = '<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-3"><p dir="ltr"><span style="white-space:pre-wrap;">Not for fun.</span></p><p dir="ltr"><span style="white-space:pre-wrap;">In </span><span style="white-space:pre-wrap;">particular. More.</span></p></b>';
+  const DOCS_CLIP = docsClip(DOCS_TEXT, [12, 28, 29], [{ text: 'First note.' }, { text: 'Second, see this page.\nIts second paragraph.', links: [[12, 21, 'https://n.example/']] }, { text: 'Third.' }]);
+  await setDoc('', 0);
+  check('footnotes copied from Google Docs come with the paste, their notes at the end', await pasteDocs(DOCS_HTML, DOCS_CLIP), 'Not for fun.[^1]\n\nIn particular.[^2][^3] More.\n\n[^1]: First note.\n[^2]: Second, see [this page](https://n.example/).\n    Its second paragraph.\n[^3]: Third.');
+  await setDoc('old[^1] text\n\nend[^2]\n\n[^1]: one\n[^2]: two\n', 13);
+  check('and are numbered in with the ones the document has', await pasteDocs(DOCS_HTML, DOCS_CLIP), 'old[^1] text\nNot for fun.[^2]\n\nIn particular.[^3][^4] More.\nend[^5]\n\n[^1]: one\n[^2]: First note.\n[^3]: Second, see [this page](https://n.example/).\n    Its second paragraph.\n[^4]: Third.\n[^5]: two\n');
+  await menu('undo');
+  check('as one undo', await doc(), 'old[^1] text\n\nend[^2]\n\n[^1]: one\n[^2]: two\n');
+  await setDoc('', 0);
+  check('a broken copy of Docs\' own form is ignored', await pasteDocs('<p>plain <a href="https://x.example/">link</a></p>', '{"data":"{oops'), 'plain [link](https://x.example/)');
+  // What the second review found.
+  const LNK = '<a href="https://x.example/">link</a>';
+  check('lines in nested <div>s stay single-spaced', await pasteInto('', 0, `<div dir="ltr">line one<div>line two</div><div>line three ${LNK}</div></div>`), 'line one\nline two\nline three [link](https://x.example/)');
+  check('a <br> in a <pre> is a new line', await pasteInto('', 0, `<pre>line1<br>line2</pre><p>${LNK}</p>`), '```\nline1\nline2\n```\n\n[link](https://x.example/)');
+  check('an empty first cell keeps the columns in place', await pasteInto('', 0, `<table><tr><td></td><td>b</td><td>${LNK}</td></tr><tr><td>a</td><td></td><td>c</td></tr></table>`), '\tb\t[link](https://x.example/)\na\t\tc');
+  check('a list on an empty quote line under text leaves no trailing space', await pasteInto('> para\n> ', 9, '<ul><li>x</li><li>y</li></ul>'), '> para\n>\n> - x\n> - y');
+  check('every line of an item is escaped, headings and quotes too', await pasteInto('', 0, '<ul><li>a<br>- b<br># c</li><li>&gt; quote</li></ul>'), '- a\n  \\- b\n  \\# c\n- \\> quote');
+  check('<br><br> is still a paragraph break', await pasteInto('', 0, `<div>para one<br><br>para two with ${LNK}</div>`), 'para one\n\npara two with [link](https://x.example/)');
+  check('lines of text whose white space is kept stay lines', await pasteInto('', 0, `<div style="white-space: pre-wrap">line one\nline two ${LNK}\n\nlast</div>`), 'line one\nline two [link](https://x.example/)\n\nlast');
+  check('plain text with Markdown in it is kept, link or no link', await pasteInto('', 0, `<h1>Title</h1><p>See ${LNK} for <strong>details</strong></p>`, '# Title\n\nSee link for **details**'), '# Title\n\nSee link for **details**');
+  check('"!" before a link does not make it a picture', await pasteInto('', 0, `<p>Wow!${LNK} here</p>`), 'Wow\\![link](https://x.example/) here');
+  check('in a link\'s text the plain text is pasted', await pasteInto('[text](http://a.b)', 3, `<p>one ${LNK}</p>`, 'one link'), '[teone linkxt](http://a.b)');
+  check('but just after a link it is converted', await pasteInto('[text](http://a.b)', 18, `<span> ${LNK}</span>`, ' link'), '[text](http://a.b) [link](https://x.example/)');
+  check('a backtick in a link\'s text is escaped', await pasteInto('', 0, '<p><a href="https://x.example/">tick ` here</a> and ` later</p>'), '[tick \\` here](https://x.example/) and ` later');
+  check('a phrase that starts with a dash stays in its sentence', await pasteInto('abc def', 4, `<span>- see ${LNK}</span>`), 'abc - see [link](https://x.example/)def');
+  check('one link in two runs is one link', await pasteInto('', 0, '<a href="https://x.example/"><b>bo</b></a><a href="https://x.example/">ld</a> <a href="https://x.example/">again</a>'), '[bold](https://x.example/) [again](https://x.example/)');
   const { clipboard } = require('electron'), readText = clipboard.readText;
   clipboard.readText = () => 'One\nTwo';   // not the real clipboard: that is the person's
   await setDoc('ab', 1); await menu('paste-plain'); await wait(200);
@@ -779,6 +814,20 @@ module.exports = async (t) => {
   await resetEnds(); await press(await pastEnd(ENDS.length), 1);
   check('a line that ends in bold is as before', await headNow(), ENDS.length - 2);
 
+  const ENDS2 = 'see [**bold**](http://a.example)\n\nparking\n\nsee [![alt](http://a.example/i.png)](http://b.example)\n\nabc see [text](http://c.example)\n\nsee this[^1]\n\n[^1]: note';
+  const reset2 = async () => { await setDoc(ENDS2, ENDS2.indexOf('parking')); await wait(300); };
+  const lineEnd = (word) => ENDS2.indexOf('\n', ENDS2.indexOf(word));
+  await reset2(); await press(await pastEnd(ENDS2.indexOf('bold') + 4), 1);
+  check('also when the link\'s text ends in hidden markup', await headNow(), lineEnd('bold'));
+  await reset2(); { const p = await pastEnd(ENDS2.indexOf('bold') + 4); await press({ x: p.x, y: p.y - 11 }, 1); }
+  check('and at the top edge of the line', await headNow(), lineEnd('bold'));
+  await reset2(); await press(await pastEnd(ENDS2.indexOf('this') + 4), 1);
+  check('a footnote number at the end of a line is the same', await headNow(), lineEnd('this'));
+  await setDoc(ENDS2, 0); await wait(300);
+  { const p = await pastEnd(ENDS2.indexOf('text]') + 4); for (const type of ['mouseDown', 'mouseUp']) t.win.webContents.sendInputEvent({ type, x: p.x, y: p.y, button: 'left', clickCount: 1, modifiers: ['shift'] }); await wait(250); }
+  check('a shift-click there selects to the end of the link', await ev(`[literalView.state.selection.main.from, literalView.state.selection.main.to]`), [0, lineEnd('text]')]);
+  await reset2(); { const p = await pastEnd(ENDS2.indexOf('text]') + 4); await press(p, 1); await press(p, 2); }
+  check('a double-click there does not select the hidden brackets', await ev(`(() => { const m = literalView.state.selection.main; return literalView.state.sliceDoc(m.from, m.to); })()`).then((x) => /^\]\($/.test(x)), false);
   // ---- Conflicts with another program
   const conflict = async (answer) => {
     const f = `${files}/conflict.md`; fs.writeFileSync(f, 'one\ntwo\nthree\n');
