@@ -1,6 +1,6 @@
 // Lists on the clipboard. Other programs put a copied list on the clipboard twice: as plain
 // text, where the bullets and the nesting are usually gone, and as HTML, where they are not.
-// This reads the HTML and writes the lists as Markdown, and links as [text](address). Nothing
+// This reads the HTML and writes the lists as Markdown, links as [text](address) and headings with their #s. Nothing
 // else: every other block comes out as its plain text, and bold and the like are not carried over.
 // It takes a parsed document (DOMParser's) and has no editor in it.
 
@@ -85,7 +85,7 @@ function noteLines(slice, links) {
 // for text of an item that comes after a list nested in it.
 function read(root, notes) {
   const out = [];
-  out.links = 0; out.notes = [];
+  out.links = 0; out.notes = []; out.headings = 0;
   // Text goes into buf through here, which puts a footnote's reference after the letters it follows.
   let next = 0, seen = 0;   // the next reference to place, and how many of Docs' letters have gone by
   const keepsLines = (n) => { for (let p = n.parentNode, i = 0; p && p.nodeType === 1 && i < 4; p = p.parentNode, i++) { const m = /white-space\s*:\s*([a-z-]+)/i.exec(style(p)); if (m) return /^(pre|pre-wrap|pre-line|break-spaces)$/i.test(m[1]); } return false; };
@@ -108,10 +108,13 @@ function read(root, notes) {
   };
   let joinAt = -1, joinClose = '';   // where a link just ended in buf, and its `](address)`: see linked()
   let buf = '', gen = 0;   // gen counts the times buf was emptied, for linked()
-  const flush = (tight = false) => {
-    const lines = tidy(buf), empty = !lines.length && buf.includes('\n');
+  // `heading` is 1 to 6 for the text of an <h1> to <h6>, which is written on one line after its #s.
+  const flush = (tight = false, heading = 0) => {
+    let lines = tidy(buf);
+    const empty = !lines.length && buf.includes('\n');
     buf = ''; gen++; joinAt = -1;
-    if (lines.length) out.push({ lines, tight }); else if (empty && tight) out.push({ gap: true });
+    if (heading && lines.length) { lines = [`${'#'.repeat(heading)} ${lines.filter(Boolean).join(' ')}`]; out.headings++; }
+    if (lines.length) out.push({ lines, tight, heading: !!heading }); else if (empty && tight) out.push({ gap: true });
   };
   const brk = () => { if (buf && !buf.endsWith('\n')) buf += '\n'; };
   // A <pre> keeps its lines and spaces, as a fenced block.
@@ -259,7 +262,7 @@ function read(root, notes) {
     if (BLOCK.has(t) || hasBlock(n)) {
       if (BLOCK.has(t)) { flush(TIGHT.has(t)); wordCounts.length = 0; }
       for (const c of n.childNodes) block(c);
-      if (BLOCK.has(t)) flush(TIGHT.has(t));
+      if (BLOCK.has(t)) flush(TIGHT.has(t), /^H[1-6]$/.test(t) ? +t[1] : 0);
     } else inline(n);
   }
   block(root);
@@ -308,6 +311,7 @@ function write(entries) {
   }
   while (out.length && out[out.length - 1] === '') out.pop();
   const real = entries.filter((e) => !e.gap);
+  out.headFirst = !!real.length && !!real[0].heading; out.headLast = !!real.length && !!real[real.length - 1].heading;
   out.listFirst = !!real.length && real[0].level != null;
   out.listLast = !!real.length && (real[real.length - 1].level != null || (real[real.length - 1].cont != null && chain.length > 0));
   return out;
@@ -342,16 +346,16 @@ export function listsFromHtml(doc, plain = '', docsClip = '') {
   const word = [...body.querySelectorAll('[style*="mso-list"]')].filter(wordLevel);
   const count = body.querySelectorAll('li').length + word.length;
   if (!count) {
-    // No list: the HTML is only worth reading for its links and footnotes, and for links not if the plain text has them written out already.
-    if (!notes && (!body.querySelector('a[href]') || MARKDOWN.test(plain))) return null;
+    // No list: the HTML is only worth reading for its links, headings and footnotes, and for links not if the plain text has them written out already.
+    if (!notes && (!body.querySelector('a[href], h1, h2, h3, h4, h5, h6') || MARKDOWN.test(plain))) return null;
     const entries = read(body, notes);
-    return entries.links || entries.notes.length ? done(entries) : null;
+    return entries.links || entries.notes.length || entries.headings ? done(entries) : null;
   }
   const nested = !!body.querySelector('ul ul, ul ol, ol ul, ol ol, ul[data-indent], ol[data-indent], li[class*="ql-indent-"]') || word.some((p) => wordLevel(p) > 1);
   const marked = (plain.match(MARKER) || []).length;
   if (!notes && marked * 2 >= count && (!nested || NESTED_MARKER.test(plain))) return null;
   const entries = read(body, notes);
-  if (!entries.some((e) => e.level != null) && !entries.links && !entries.notes.length) return null;
+  if (!entries.some((e) => e.level != null) && !entries.links && !entries.notes.length && !entries.headings) return null;
   return done(entries);
 }
 export const FOOTNOTE_MARK = FN;

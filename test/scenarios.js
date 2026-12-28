@@ -546,7 +546,7 @@ module.exports = async (t) => {
   await setDoc('', 0);
   check('bullets under numbers are indented to the number\'s text', await pasteHtml('<ol><li>a<ul><li>b</li></ul></li><li>c<ol start="5"><li>d</li></ol></li></ol>'), '1. a\n   - b\n2. c\n   5. d');
   await setDoc('', 0);
-  check('paragraphs around the list keep a blank line from it', await pasteHtml('<h2>Title</h2><p>Intro <b>bold</b></p><ul><li>x</li><li>y<br>z</li></ul><p>Outro</p>'), 'Title\n\nIntro bold\n\n- x\n- y\n  z\n\nOutro');
+  check('paragraphs around the list keep a blank line from it', await pasteHtml('<h2>Title</h2><p>Intro <b>bold</b></p><ul><li>x</li><li>y<br>z</li></ul><p>Outro</p>'), '## Title\n\nIntro bold\n\n- x\n- y\n  z\n\nOutro');
   await setDoc('', 0);
   check('checkboxes become tasks', await pasteHtml('<ul><li class="task-list-item"><input type="checkbox" checked disabled> done</li><li role="checkbox" aria-checked="false"><p>todo</p></li></ul>'), '- [x] done\n- [ ] todo');
   await setDoc('', 0);
@@ -590,7 +590,7 @@ module.exports = async (t) => {
   check('what was after the cursor on an empty item keeps its bullet', await pasteInto('- foo', 2, NEST), '- x\n  - y\n- foo');
   check('item text that looks like a marker is escaped', await pasteInto('', 0, '<ul><li>- dash</li><li>1. num</li><li>[x] box</li></ul>'), '- \\- dash\n- 1\\. num\n- \\[x] box');
   check('in a link\'s address the plain text is pasted', await pasteInto('[t](http://a.b/)', 10, NEST, 'q'), '[t](http:/q/a.b/)');
-  check('a numbered heading from Word is not a list item', await pasteInto('', 0, `<h1 style='mso-list:l0 level1 lfo1'>Intro</h1><p>Body</p>`, 'Intro\nBody'), 'Intro\nBody');
+  check('a numbered heading from Word is not a list item', await pasteInto('', 0, `<h1 style='mso-list:l0 level1 lfo1'>Intro</h1><p>Body</p>`, 'Intro\nBody'), '# Intro\n\nBody');
   check('Slack, where a deeper run of items is a list of its own', await pasteInto('', 0, '<ul data-indent="0"><li>a</li></ul><ul data-indent="1"><li>b</li></ul><ul data-indent="0"><li>c</li></ul>'), '- a\n  - b\n- c');
   check('Quill, where the kind and depth are on each item', await pasteInto('', 0, '<ol><li data-list="bullet">a</li><li data-list="bullet" class="ql-indent-1">b</li><li data-list="unchecked">c</li></ol>'), '- a\n  - b\n- [ ] c');
   check('links in a pasted list are kept', await pasteInto('', 0, '<ul><li>see <a href="https://a.example/x y"><span>the page</span></a>.</li><li><a href="#top">up</a></li><li><a href="https://b.example/">https://b.example</a></li></ul>'), '- see [the page](https://a.example/x%20y).\n- up\n- https://b.example');
@@ -645,6 +645,9 @@ module.exports = async (t) => {
   check('a backtick in a link\'s text is escaped', await pasteInto('', 0, '<p><a href="https://x.example/">tick ` here</a> and ` later</p>'), '[tick \\` here](https://x.example/) and ` later');
   check('a phrase that starts with a dash stays in its sentence', await pasteInto('abc def', 4, `<span>- see ${LNK}</span>`), 'abc - see [link](https://x.example/)def');
   check('one link in two runs is one link', await pasteInto('', 0, '<a href="https://x.example/"><b>bo</b></a><a href="https://x.example/">ld</a> <a href="https://x.example/">again</a>'), '[bold](https://x.example/) [again](https://x.example/)');
+  check('headings are pasted as headings', await pasteInto('', 0, '<b id="docs-internal-guid-5"><h2 dir="ltr"><span>Big </span><span>title</span></h2><p dir="ltr"><span>Text.</span></p><h4 dir="ltr"><span>Small one</span></h4></b>', 'Big title\nText.\nSmall one'), '## Big title\n\nText.\n\n#### Small one');
+  check('one pasted into a sentence gets a line of its own', await pasteInto('abc def', 4, '<h3>Mid</h3>', 'Mid'), 'abc \n\n### Mid\n\ndef');
+  check('plain text that has its #s already is pasted as it is', await pasteInto('', 0, '<h1>T</h1><p>x</p>', '# T\n\nx'), '# T\n\nx');
   const { clipboard } = require('electron'), readText = clipboard.readText;
   clipboard.readText = () => 'One\nTwo';   // not the real clipboard: that is the person's
   await setDoc('ab', 1); await menu('paste-plain'); await wait(200);
