@@ -564,7 +564,7 @@ module.exports = async (t) => {
   await setDoc('> ', 2);
   check('in a quote every line keeps the quote', await pasteHtml('<p>p</p>' + NEST), '> p\n>\n> - x\n>   - y');
   await setDoc('some text here', 9);
-  check('in the middle of a line the list starts a line of its own, and what followed goes below it', await pasteHtml(NEST), 'some text\n- x\n  - y\n\n here');
+  check('in the middle of a line the list starts a line of its own, and what followed goes below it', await pasteHtml(NEST), 'some text\n\n- x\n  - y\n\n here');
   await setDoc('```\ncode\n```', 4);
   check('in a code block the plain text is pasted', await pasteHtml(NEST, 'x\ny'), '```\nx\nycode\n```');
   await setDoc('| a | b |\n|---|---|\n| 1 | 2 |', 22);
@@ -573,6 +573,26 @@ module.exports = async (t) => {
   check('a pasted list replaces the selection', await pasteHtml('<ul><li>q</li></ul>'), '- q');
   await setDoc('', 0);
   check('a broken clipboard does not stop the paste', await pasteHtml('<ul><li><ul></ul></li><li></li></ul><ol start="x"><li>&nbsp;</li></ol>', 'zz').then((d) => typeof d), 'string');
+  const pasteInto = async (text, at, html, plain = '') => { await setDoc(text, at); return pasteHtml(html, plain); };
+  check('a <pre> beside a list keeps its lines, as a fenced block', await pasteInto('', 0, '<p>Run:</p><pre><code>def f():\n    return 1\n\nprint(f())</code></pre><ul><li>a<pre>l1\n  l2</pre></li></ul>'), 'Run:\n\n```\ndef f():\n    return 1\n\nprint(f())\n```\n\n- a\n  ```\n  l1\n    l2\n  ```');
+  check('the cells of a table row are kept apart', await pasteInto('', 0, '<table><tr><th>Name</th><th>Qty</th></tr><tr><td>Apples</td><td>3</td></tr></table><ul><li>a</li></ul>'), 'Name\tQty\nApples\t3\n\n- a');
+  check('blocks inside an item are separate lines', await pasteInto('', 0, '<ul><li><div>Title</div>desc</li><li><a href="#"><div>Name</div><span>Price</span></a></li></ul>'), '- Title\n  desc\n- Name\n  Price');
+  check('text after a nested list stays after it', await pasteInto('', 0, '<ul><li><p>a</p><ul><li>b</li></ul><p>c</p></li><li>d</li></ul>'), '- a\n  - b\n\n  c\n\n- d');
+  check('style text in an svg and hidden text are left out', await pasteInto('', 0, '<p>t</p><svg><style>.a{fill:red}</style><title>Icon</title></svg><ul><li>a<span style="display:none">HIDDEN</span></li></ul>'), 't\n\n- a');
+  check('one <div> a line stays single-spaced, an empty one is an empty line', await pasteInto('', 0, '<div>line one</div><div>line two</div><div><br></div><div>line three</div><ul><li>a</li></ul>'), 'line one\nline two\n\nline three\n\n- a');
+  check('a copy that starts part-way down a list keeps its first items side by side', await pasteInto('', 0, '<ul><li><ul><li>B</li><li>B2<ul><li>D</li></ul></li></ul></li><li>C</li></ul>'), '- B\n- B2\n  - D\n- C');
+  check('the same from Google Docs', await pasteInto('', 0, '<ul><ul><li>B</li><li>B2</li></ul><li>C</li></ul>'), '- B\n- B2\n- C');
+  check('a numbered list that does not start at 1 gets a blank line from the text before it', await pasteInto('some text here', 9, '<ol start="5"><li>x</li></ol>'), 'some text\n\n5. x\n\n here');
+  check('also on the line under a paragraph', await pasteInto('para\n', 5, '<ul><li></li><li>b</li></ul>'), 'para\n\n- \n- b');
+  check('but not under a list item', await pasteInto('- one\n', 6, '<ul><li>b</li></ul>'), '- one\n- b');
+  check('the line under the pasted list is not swallowed by its last item', await pasteInto('para\n\nnext', 5, '<ul><li>a</li></ul>'), 'para\n\n- a\n\nnext');
+  check('one line that starts with a dash does not make the plain text Markdown', await pasteInto('', 0, '<p>Notes</p><ul><li>a</li><li>b</li><li>c</li></ul><p>- signed</p>', 'Notes\n\na\nb\nc\n\n- signed'), 'Notes\n\n- a\n- b\n- c\n\n- signed');
+  check('what was after the cursor on an empty item keeps its bullet', await pasteInto('- foo', 2, NEST), '- x\n  - y\n- foo');
+  check('item text that looks like a marker is escaped', await pasteInto('', 0, '<ul><li>- dash</li><li>1. num</li><li>[x] box</li></ul>'), '- \\- dash\n- 1\\. num\n- \\[x] box');
+  check('in a link\'s address the plain text is pasted', await pasteInto('[t](http://a.b/)', 10, NEST, 'q'), '[t](http:/q/a.b/)');
+  check('a numbered heading from Word is not a list item', await pasteInto('', 0, `<h1 style='mso-list:l0 level1 lfo1'>Intro</h1><p>Body</p>`, 'Intro\nBody'), 'Intro\nBody');
+  check('Slack, where a deeper run of items is a list of its own', await pasteInto('', 0, '<ul data-indent="0"><li>a</li></ul><ul data-indent="1"><li>b</li></ul><ul data-indent="0"><li>c</li></ul>'), '- a\n  - b\n- c');
+  check('Quill, where the kind and depth are on each item', await pasteInto('', 0, '<ol><li data-list="bullet">a</li><li data-list="bullet" class="ql-indent-1">b</li><li data-list="unchecked">c</li></ol>'), '- a\n  - b\n- [ ] c');
   const { clipboard } = require('electron'), readText = clipboard.readText;
   clipboard.readText = () => 'One\nTwo';   // not the real clipboard: that is the person's
   await setDoc('ab', 1); await menu('paste-plain'); await wait(200);

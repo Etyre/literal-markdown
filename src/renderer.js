@@ -905,30 +905,44 @@ function insertTable(view) {
 // is taken over only when that HTML has a list in it (src/paste.js); the lines go in at the
 // cursor, each under the indent or quote marker of the line they land on. On an empty list
 // item the first pasted item takes that item's place instead of nesting a second marker in it.
-// Returns false for the places where the plain text is what belongs: code and tables.
+// Returns false for the places where the plain text is what belongs: code, tables, a link's
+// address and HTML.
 function pasteLists(view, lines) {
-  const state = view.state, sel = state.selection.main;
-  const line = state.doc.lineAt(sel.from);
+  const state = view.state, doc = state.doc, sel = state.selection.main;
+  const line = doc.lineAt(sel.from);
   if (inCode(state, line) || tableAt(state)) return false;
-  for (let nd = wholeTree(state).resolveInner(sel.from, -1); nd; nd = nd.parent) if (nd.name === 'InlineCode') return false;
+  for (let nd = wholeTree(state).resolveInner(sel.from, -1); nd; nd = nd.parent) if (/^(InlineCode|URL|LinkTitle|LinkLabel|LinkReference|HTMLBlock|CommentBlock|HTMLTag|Comment)$/.test(nd.name)) return false;
+  const QUOTE = /^(?:[ \t]*>)*[ \t]*/, ITEM = /^(?:[-*+]|\d+[.)])(?:[ \t]|$)/;
+  const text = (l) => l.text.slice(QUOTE.exec(l.text)[0].length);   // a line without its indent and quote markers
   const before = line.text.slice(0, sel.from - line.from);
-  const listFirst = /^(?:- |\d+\. )/.test(lines[0]);
+  const listFirst = /^(?:- |\d+\. )/.test(lines[0]), listLast = /^[ \t]*(?:- |\d+\. )/.test(lines[lines.length - 1]) || lines[lines.length - 1].startsWith(' ');
   const m = /^((?:[ \t]*>)*[ \t]*)((?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?$/.exec(before);
-  let from = sel.from, lead, head = '';
+  let from = sel.from, lead, head = '', marker = '';
   if (m) {
     lead = m[1];
-    if (m[2] && listFirst) from = line.from + lead.length;
+    if (m[2] && listFirst) { from = line.from + lead.length; marker = m[2]; }
     else if (m[2]) lead += ' '.repeat(m[2].length);
+    else if (listFirst && line.number > 1) {
+      // A list straight under a line of text is not always a list: "5." cannot interrupt a
+      // paragraph, and "- " under one makes it a heading when the item is empty.
+      const prev = text(doc.line(line.number - 1));
+      if (prev.trim() && !ITEM.test(prev)) head = `\n${lead}`;
+    }
   } else {
-    lead = /^(?:[ \t]*>)*[ \t]*/.exec(line.text)[0];
-    if (listFirst) head = `\n${lead}`;
+    lead = QUOTE.exec(line.text)[0];
+    if (listFirst) head = ITEM.test(text(line)) ? `\n${lead}` : `\n${lead.trimEnd()}\n${lead}`;
   }
-  const body = lines.map((l, i) => (i === 0 ? l : l ? lead + l : lead.trimEnd())).join('\n');
-  // Text left after the cursor goes on a line of its own, after a blank one: straight under
-  // the list it would be read as more of the last item.
-  const lastLine = state.doc.lineAt(sel.to), rest = lastLine.text.slice(sel.to - lastLine.from);
-  const tail = !rest.trim() ? '' : /^[ \t]*(?:[-*+]|\d+[.)])[ \t]/.test(rest) ? `\n${lead}` : `\n${lead.trimEnd()}\n${lead}`;
-  view.dispatch({ changes: { from, to: sel.to, insert: head + body + tail }, selection: { anchor: from + head.length + body.length }, scrollIntoView: true, userEvent: 'input.paste' });
+  const gap = lead.trimEnd();
+  const body = lines.map((l, i) => (i === 0 ? l : l ? lead + l : gap)).join('\n');
+  // Text after the pasted list, on this line or the next, would be read as more of the last
+  // item if it came straight under it: it gets a blank line first. What was after the cursor
+  // on an empty item keeps that item's marker.
+  const lastLine = doc.lineAt(sel.to), rest = lastLine.text.slice(sel.to - lastLine.from);
+  let tail = '';
+  if (rest.trim()) tail = marker ? `\n${lead}${marker}` : ITEM.test(rest.trimStart()) ? `\n${lead}` : `\n${gap}\n${lead}`;
+  else if (listLast && lastLine.number < doc.lines) { const next = text(doc.line(lastLine.number + 1)); if (next.trim() && !ITEM.test(next)) tail = `\n${gap}`; }
+  const cursor = from + head.length + body.length;
+  view.dispatch({ changes: { from, to: sel.to, insert: head + body + tail }, selection: { anchor: cursor }, scrollIntoView: true, userEvent: 'input.paste' });
   return true;
 }
 
