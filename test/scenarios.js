@@ -735,6 +735,24 @@ module.exports = async (t) => {
   check('File > Rename shows the sidebar it edits in', await ev(`!document.getElementById('sidebar').classList.contains('hidden') && !!document.querySelector('#file-list input.rename')`), true);
   await ev(`document.querySelector('#file-list input.rename').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); await wait(200);
 
+  // ---- A click after a line that ends in a link
+  const headNow = () => ev(`literalView.state.selection.main.head`);
+  const pastEnd = async (pos) => { const p = await pointOf(pos); return { x: p.x + 60, y: p.y }; };
+  const ENDS = 'see [text](http://a.example)\n\nnext line\n\n**[bold](http://b.example)**\n\n[mid](http://c.example) and more\n\nplain **bold**';
+  const resetEnds = async () => { await setDoc(ENDS, ENDS.indexOf('next')); await wait(300); };
+  await resetEnds(); await press(await pastEnd(ENDS.indexOf('text') + 4), 1);
+  check('a click after a line that ends in a link puts the cursor after its )', await headNow(), ENDS.indexOf('\n'));
+  await ev(`literalView.contentDOM.focus(); document.execCommand('insertText', false, '!')`); await wait(100);
+  check('so that typing goes after the link', (await doc()).startsWith('see [text](http://a.example)!\n'), true);
+  await resetEnds(); await press(await pointOf(ENDS.indexOf('text') + 3), 1);
+  check('a click on the link\'s last letter is still in the text', await headNow() <= ENDS.indexOf('text') + 4, true);
+  await resetEnds(); await press(await pastEnd(ENDS.indexOf('bold]') + 4), 1);
+  check('with closing ** after the link, the cursor is still after the )', await headNow(), ENDS.indexOf('**\n\n[mid'));
+  await resetEnds(); await press(await pointOf(ENDS.indexOf(' and more')), 1);
+  check('a link with text after it is left alone', (await headNow()) - ENDS.indexOf('[mid') >= 23, true);
+  await resetEnds(); await press(await pastEnd(ENDS.length), 1);
+  check('a line that ends in bold is as before', await headNow(), ENDS.length - 2);
+
   // ---- Conflicts with another program
   const conflict = async (answer) => {
     const f = `${files}/conflict.md`; fs.writeFileSync(f, 'one\ntwo\nthree\n');

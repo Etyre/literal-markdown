@@ -1234,6 +1234,32 @@ const gutter = new Compartment();
 let lineNumbersOn = false;
 let view;
 let pressed = null;   // the link under the first press of a possible double-click
+// A click in the empty space after a line that ends in a link. The link's `](address)` is
+// hidden, so the nearest place to the click is inside the link (it landed after the hidden
+// `(`), and what was typed next went into the address. The end of the line is what was
+// clicked: the cursor goes after the `)`. Set at the press (see linkEndAt), used by the filter
+// below when the editor places the cursor for that press.
+let endJump = null;
+function linkEndAt(x, y) {
+  const state = view.state, pos = view.posAtCoords({ x, y });
+  if (pos == null || pos === 0) return null;
+  for (let n = syntaxTree(state).resolveInner(pos, -1); n; n = n.parent) {
+    if (n.name !== 'Link') continue;
+    // The click lands somewhere among the hidden pieces: `]`, `(`, the address and `)` are hidden one by one.
+    const { textFrom, textTo } = linkParts(n);
+    if (linkTarget(state, n) === null || pos < textTo || pos >= n.to || textTo <= textFrom) return null;
+    const box = view.coordsForChar(textTo - 1);
+    if (!box || x <= box.right || y < box.top || y > box.bottom) return null;   // on the text itself, or on another row
+    // Only at the end of the line: closing `**` and the like may follow the link, text may not.
+    return /^[*_~\s]*$/.test(state.doc.sliceString(n.to, state.doc.lineAt(pos).to)) ? { from: pos, to: n.to } : null;
+  }
+  return null;
+}
+const clickPastLink = EditorState.transactionFilter.of((tr) => {
+  const sel = tr.newSelection.main;
+  if (!endJump || tr.docChanged || !tr.isUserEvent('select.pointer') || tr.newSelection.ranges.length > 1 || !sel.empty || sel.head !== endJump.from) return tr;
+  return [tr, { selection: EditorSelection.cursor(endJump.to, -1) }];
+});
 
 // Fonts and the active line are set here rather than in styles.css because
 // CodeMirror's base theme would otherwise win on specificity.
@@ -1303,6 +1329,7 @@ function makeState(text) {
     extensions: [
       theme,
       history(),
+      clickPastLink,
       search(),
       drawSelection(),
       dropCursor(),
@@ -1388,6 +1415,7 @@ function makeState(text) {
         // slide a different link under the pointer before the second press lands.
         mousedown(e) {
           if (e.button !== 0) { pressed = null; return false; }
+          endJump = e.detail <= 1 && !(e.shiftKey || e.altKey || e.metaKey || e.ctrlKey) ? linkEndAt(e.clientX, e.clientY) : null;
           if (e.detail <= 1) {
             const link = e.shiftKey || e.altKey || e.metaKey || e.ctrlKey ? null : linkAtPoint(e.clientX, e.clientY, e.target);
             pressed = link && !link.onAddress ? { url: link.url, x: e.clientX, y: e.clientY } : null;
