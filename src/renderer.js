@@ -918,6 +918,7 @@ function pasteLists(view, lines) {
   }
   const QUOTE = /^(?:[ \t]*>)*[ \t]*/, ITEM = /^(?:[-*+]|\d+[.)])(?:[ \t]|$)/;
   const text = (l) => l.text.slice(QUOTE.exec(l.text)[0].length);   // a line without its indent and quote markers
+  const inNote = (n) => footnoteList(state, wholeTree(state)).defs.some((d) => doc.line(n).from >= d.start && doc.line(n).from <= d.end);
   const before = line.text.slice(0, sel.from - line.from);
   const listFirst = !!lines.listFirst, listLast = !!lines.listLast;   // whether it starts, and ends, with a list item
   const m = /^((?:[ \t]*>)*[ \t]*)((?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?$/.exec(before);
@@ -926,15 +927,16 @@ function pasteLists(view, lines) {
     lead = m[1];
     if (m[2] && listFirst) { from = line.from + lead.length; marker = m[2]; }
     else if (m[2]) lead += ' '.repeat(m[2].length);
-    else if (listFirst && line.number > 1) {
+    else if (line.number > 1 && (listFirst || lines.length > 1 || lines.notes?.length)) {
       // A list straight under a line of text is not always a list: "5." cannot interrupt a
       // paragraph, and "- " under one makes it a heading when the item is empty.
       const prev = text(doc.line(line.number - 1));
-      if (prev.trim() && !ITEM.test(prev)) { from = line.from + lead.trimEnd().length; head = `\n${lead}`; }   // (the line left empty keeps no trailing space)
+      // Under a footnote's note anything pasted would be read as more of the note.
+      if (prev.trim() && (inNote(line.number - 1) || (listFirst && !ITEM.test(prev)))) { from = line.from + lead.trimEnd().length; head = `\n${lead}`; }   // (the line left empty keeps no trailing space)
     }
   } else {
     lead = QUOTE.exec(line.text)[0];
-    if (listFirst) head = ITEM.test(text(line)) ? `\n${lead}` : `\n${lead.trimEnd()}\n${lead}`;
+    if (listFirst || ((lines.length > 1 || lines.notes?.length) && inNote(line.number))) head = listFirst && ITEM.test(text(line)) ? `\n${lead}` : `\n${lead.trimEnd()}\n${lead}`;
   }
   const gap = lead.trimEnd();
   let body = lines.map((l, i) => (i === 0 ? l : l ? lead + l : gap)).join('\n');
@@ -947,7 +949,7 @@ function pasteLists(view, lines) {
     for (const f of [...refs, ...defs]) if (/^\d+$/.test(f.label)) top = Math.max(top, +f.label);
     const label = new Map(lines.notes.map((x, i) => [String(x.n), top + 1 + i]));
     body = body.replace(new RegExp(`${FOOTNOTE_MARK}(\\d+)${FOOTNOTE_MARK}`, 'g'), (_, k) => label.get(k));
-    notes = lines.notes.map((x) => `[^${label.get(String(x.n))}]: ${x.lines.join('\n    ')}`).join('\n');
+    notes = lines.notes.map((x) => `[^${label.get(String(x.n))}]:${x.lines.length ? ` ${x.lines.join('\n    ')}` : ''}`).join('\n');
   }
   // Text after the pasted list, on this line or the next, would be read as more of the last
   // item if it came straight under it: it gets a blank line first. What was after the cursor
@@ -1283,32 +1285,46 @@ let pressed = null;   // the link under the first press of a possible double-cli
 // clicked: the cursor goes after the `)`. Set at the press (see linkEndAt), used by the filter
 // below when the editor places the cursor for that press.
 let endJump = null;
-function linkEndAt(x, y) {
-  const state = view.state, pos = view.posAtCoords({ x, y });
-  if (pos == null || pos === 0) return null;
+// The end of the hidden pieces `pos` is among, when it is strictly among them: { lo, to }, or null.
+// Hidden means Rendered mode with the selection not in the link, which is when its markup shows.
+function hiddenTail(state, pos, withNotes) {
+  if (view.dom.classList.contains('raw-mode')) return null;
   for (let n = syntaxTree(state).resolveInner(pos, -1); n; n = n.parent) {
     // A footnote's `[^1]` is the same: the click lands before its hidden `]`.
-    const note = n.name === 'FootnoteReference';
+    const note = withNotes && n.name !== 'FootnoteDefinition' && !!footnoteLabel(state, n);
     if (n.name !== 'Link' && !note) continue;
-    // The click lands somewhere among the hidden pieces: `]`, `(`, the address and `)` are hidden one by one.
+    if (!note && linkTarget(state, n) === null) continue;   // (`[sic][^1]`: the footnote is found above, the brackets before it are text)
     const lo = note ? n.from + 1 : linkParts(n).textTo;
-    if ((!note && linkTarget(state, n) === null) || pos < lo || pos >= n.to) return null;
-    // Past the end of what is drawn, not on it. (Where the drawn text ends, not the box of its
-    // last character: that character can be hidden markup or a picture, and its box is not as tall as the line.)
-    const end = view.coordsAtPos(lo, -1);
-    if (!end || x <= end.left + 1) return null;
-    // Only at the end of the line: closing `**` and the like may follow the link, text may not.
-    return /^[*_~\s]*$/.test(state.doc.sliceString(n.to, state.doc.lineAt(pos).to)) ? { lo, to: n.to } : null;
+    if (pos < lo || pos >= n.to) return null;
+    if (state.selection.ranges.some((r) => r.from <= n.to && r.to >= n.from)) return null;
+    return { lo, to: n.to };
   }
   return null;
 }
+function linkEndAt(x, y) {
+  const state = view.state, pos = view.posAtCoords({ x, y });
+  if (pos == null || pos === 0) return null;
+  const tail = hiddenTail(state, pos, true);
+  if (!tail) return null;
+  // Past the end of what is drawn, not on it. (Where the drawn text ends, not the box of its
+  // last character: that character can be hidden markup or a picture, and its box is not as tall as the line.)
+  const end = view.coordsAtPos(tail.lo, -1);
+  if (!end || x <= end.left + 1) return null;
+  // Only at the end of the line: closing `**` and the like may follow the link, text may not.
+  return /^[*_~\s]*$/.test(state.doc.sliceString(tail.to, state.doc.lineAt(pos).to)) ? { ...tail, doc: state.doc } : null;
+}
 // Either end of the selection the press (or a drag or shift-click from it) makes, when it is
 // among the hidden pieces, is moved past them: a selection that ended there cut the link in two.
+// The same for any click or drag whose end lands inside a link's hidden address.
 const clickPastLink = EditorState.transactionFilter.of((tr) => {
-  if (!endJump) return tr;
-  if (tr.docChanged) { endJump = null; return tr; }
-  if (!tr.isUserEvent('select.pointer') || tr.newSelection.ranges.length > 1) return tr;
-  const sel = tr.newSelection.main, fix = (p) => (p >= endJump.lo && p < endJump.to ? endJump.to : p);
+  if (endJump && (tr.docChanged || tr.startState.doc !== endJump.doc)) endJump = null;
+  if (tr.docChanged || !tr.isUserEvent('select.pointer') || tr.newSelection.ranges.length > 1) return tr;
+  const sel = tr.newSelection.main;
+  const fix = (p) => {
+    if (endJump && p >= endJump.lo && p < endJump.to) return endJump.to;
+    const tail = hiddenTail(tr.startState, p, false);
+    return tail && p > tail.lo ? tail.to : p;
+  };
   const anchor = fix(sel.anchor), head = fix(sel.head);
   if (anchor === sel.anchor && head === sel.head) return tr;
   return [tr, { selection: anchor === head ? EditorSelection.cursor(head, -1) : EditorSelection.range(anchor, head) }];

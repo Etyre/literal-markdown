@@ -575,7 +575,7 @@ module.exports = async (t) => {
   check('a broken clipboard does not stop the paste', await pasteHtml('<ul><li><ul></ul></li><li></li></ul><ol start="x"><li>&nbsp;</li></ol>', 'zz').then((d) => typeof d), 'string');
   const pasteInto = async (text, at, html, plain = '') => { await setDoc(text, at); return pasteHtml(html, plain); };
   check('a <pre> beside a list keeps its lines, as a fenced block', await pasteInto('', 0, '<p>Run:</p><pre><code>def f():\n    return 1\n\nprint(f())</code></pre><ul><li>a<pre>l1\n  l2</pre></li></ul>'), 'Run:\n\n```\ndef f():\n    return 1\n\nprint(f())\n```\n\n- a\n  ```\n  l1\n    l2\n  ```');
-  check('the cells of a table row are kept apart', await pasteInto('', 0, '<table><tr><th>Name</th><th>Qty</th></tr><tr><td>Apples</td><td>3</td></tr></table><ul><li>a</li></ul>'), 'Name\tQty\nApples\t3\n\n- a');
+  check('a table beside a list is pasted as a table', await pasteInto('', 0, '<table><tr><th>Name</th><th>Qty</th></tr><tr><td>Apples</td><td>3</td></tr></table><ul><li>a</li></ul>'), '| Name | Qty |\n| --- | --- |\n| Apples | 3 |\n\n- a');
   check('blocks inside an item are separate lines', await pasteInto('', 0, '<ul><li><div>Title</div>desc</li><li><a href="#"><div>Name</div><span>Price</span></a></li></ul>'), '- Title\n  desc\n- Name\n  Price');
   check('text after a nested list stays after it', await pasteInto('', 0, '<ul><li><p>a</p><ul><li>b</li></ul><p>c</p></li><li>d</li></ul>'), '- a\n  - b\n\n  c\n\n- d');
   check('style text in an svg and hidden text are left out', await pasteInto('', 0, '<p>t</p><svg><style>.a{fill:red}</style><title>Icon</title></svg><ul><li>a<span style="display:none">HIDDEN</span></li></ul>'), 't\n\n- a');
@@ -616,13 +616,24 @@ module.exports = async (t) => {
   check('and are numbered in with the ones the document has', await pasteDocs(DOCS_HTML, DOCS_CLIP), 'old[^1] text\nNot for fun.[^2]\n\nIn particular.[^3][^4] More.\nend[^5]\n\n[^1]: one\n[^2]: First note.\n[^3]: Second, see [this page](https://n.example/).\n    Its second paragraph.\n[^4]: Third.\n[^5]: two\n');
   await menu('undo');
   check('as one undo', await doc(), 'old[^1] text\n\nend[^2]\n\n[^1]: one\n[^2]: two\n');
+  const docsPara = (ps) => '<b id="docs-internal-guid-4">' + ps.map((x) => `<p dir="ltr">${x}</p>`).join('') + '</b>';
+  const pasteDocsInto = async (text, at, html, clip) => { await setDoc(text, at); return pasteDocs(html, clip); };
+  check('a reference right after a link goes after it, not into its text', await pasteDocsInto('', 0, docsPara(['<span>See </span><a href="https://l.example/"><span>the page.</span></a><span> More.</span>']), docsClip('See the page.# More.\n', [13], [{ text: 'N.' }])), 'See [the page.](https://l.example/)[^1] More.\n\n[^1]: N.');
+  check('one that opens the copy, or a paragraph, stays in front of its text', await pasteDocsInto('', 0, docsPara(['<span>Start.</span>', '<span>Para two.</span>']), docsClip('#Start.\n#Para two.\n', [0, 8], [{ text: 'A.' }, { text: 'B.' }])), '[^1]Start.\n\n[^2]Para two.\n\n[^1]: A.\n[^2]: B.');
+  check('the same sentence twice: each reference stays with its own', await pasteDocsInto('', 0, docsPara(['<span>Same words here. Other.</span>', '<span>Same words here.</span>']), docsClip('Same words here. Other.#\nSame words here.#\n', [23, 41], [{ text: 'Zero.' }, { text: 'One.' }])), 'Same words here. Other.[^1]\n\nSame words here.[^2]\n\n[^1]: Zero.\n[^2]: One.');
+  check('text Docs has and the HTML has not (a picture) does not lose the references after it', await pasteDocsInto('', 0, docsPara(['<span>Before </span><img src="x.png"><span> after end.</span>']), docsClip('Before * after end.#\n', [19], [{ text: 'P.' }])), 'Before after end.[^1]\n\n[^1]: P.');
+  check('a "$" in a note\'s link address is kept, and an empty note has no trailing space', await pasteDocsInto('', 0, docsPara(['<span>A. B.</span>']), docsClip('A.# B.#\n', [2, 6], [{ text: 'see page', links: [[4, 8, 'https://x.example/?a=$&b=$$1']] }, { text: '' }])), 'A.[^1] B.[^2]\n\n[^1]: see [page](https://x.example/?a=$&b=$$1)\n[^2]:');
+  check('pasted straight under the document\'s notes, the text is not taken into the last note', await pasteDocsInto('p[^1]\n\n[^1]: one\n', 17, docsPara(['<span>Alpha.</span>', '<span>Beta.</span>']), docsClip('Alpha.#\nBeta.#\n', [6, 13], [{ text: 'Note A.' }, { text: 'Note B.' }])), 'p[^1]\n\n[^1]: one\n\nAlpha.[^2]\n\nBeta.[^3]\n\n[^2]: Note A.\n[^3]: Note B.');
+  check('two runs of one link keep the space between them', await pasteInto('', 0, '<a href="https://x.example/"><b>click</b></a><a href="https://x.example/"> here</a>'), '[click here](https://x.example/)');
+  check('white space that is only how the HTML was laid out adds no spaces', await pasteInto('abcdef', 3, '<html>\n<body>\n<!--StartFragment--><a href="https://x.example/">link</a><!--EndFragment-->\n</body>\n</html>'), 'abc[link](https://x.example/)def');
   await setDoc('', 0);
   check('a broken copy of Docs\' own form is ignored', await pasteDocs('<p>plain <a href="https://x.example/">link</a></p>', '{"data":"{oops'), 'plain [link](https://x.example/)');
   // What the second review found.
   const LNK = '<a href="https://x.example/">link</a>';
   check('lines in nested <div>s stay single-spaced', await pasteInto('', 0, `<div dir="ltr">line one<div>line two</div><div>line three ${LNK}</div></div>`), 'line one\nline two\nline three [link](https://x.example/)');
   check('a <br> in a <pre> is a new line', await pasteInto('', 0, `<pre>line1<br>line2</pre><p>${LNK}</p>`), '```\nline1\nline2\n```\n\n[link](https://x.example/)');
-  check('an empty first cell keeps the columns in place', await pasteInto('', 0, `<table><tr><td></td><td>b</td><td>${LNK}</td></tr><tr><td>a</td><td></td><td>c</td></tr></table>`), '\tb\t[link](https://x.example/)\na\t\tc');
+  check('a table is pasted as a table, empty cells and all', await pasteInto('', 0, `<table><tr><td></td><td><p>b</p></td><td>${LNK}</td></tr><tr><td><p>a|x</p></td><td></td><td>c</td></tr></table><p>after</p>`), '|  | b | [link](https://x.example/) |\n| --- | --- | --- |\n| a\\|x |  | c |\n\nafter');
+  check('a one-row table used for layout is not', await pasteInto('', 0, `<table><tr><td>left ${LNK}</td><td>right</td></tr></table>`), 'left [link](https://x.example/)\tright');
   check('a list on an empty quote line under text leaves no trailing space', await pasteInto('> para\n> ', 9, '<ul><li>x</li><li>y</li></ul>'), '> para\n>\n> - x\n> - y');
   check('every line of an item is escaped, headings and quotes too', await pasteInto('', 0, '<ul><li>a<br>- b<br># c</li><li>&gt; quote</li></ul>'), '- a\n  \\- b\n  \\# c\n- \\> quote');
   check('<br><br> is still a paragraph break', await pasteInto('', 0, `<div>para one<br><br>para two with ${LNK}</div>`), 'para one\n\npara two with [link](https://x.example/)');
@@ -828,6 +839,12 @@ module.exports = async (t) => {
   check('a shift-click there selects to the end of the link', await ev(`[literalView.state.selection.main.from, literalView.state.selection.main.to]`), [0, lineEnd('text]')]);
   await reset2(); { const p = await pastEnd(ENDS2.indexOf('text]') + 4); await press(p, 1); await press(p, 2); }
   check('a double-click there does not select the hidden brackets', await ev(`(() => { const m = literalView.state.selection.main; return literalView.state.sliceDoc(m.from, m.to); })()`).then((x) => /^\]\($/.test(x)), false);
+  await setDoc(ENDS2, ENDS2.indexOf('text]') + 1); await wait(300); await press(await pointOf(ENDS2.indexOf('c.example') + 2), 1);
+  check('a click on an address that is showing is a click on the address', await headNow() < lineEnd('text]') - 3, true);
+  await ev(`document.getElementById('mode-raw').click()`); await wait(300);
+  await reset2(); await press(await pointOf(ENDS2.indexOf('c.example') + 2), 1);
+  check('as it is in Raw', await headNow() < lineEnd('text]') - 3, true);
+  await ev(`document.getElementById('mode-rendered').click()`); await wait(300);
   // ---- Conflicts with another program
   const conflict = async (answer) => {
     const f = `${files}/conflict.md`; fs.writeFileSync(f, 'one\ntwo\nthree\n');

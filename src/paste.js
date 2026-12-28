@@ -41,7 +41,8 @@ function linkMd(text, href) {
 // other form, Docs' own (`DOCS_CLIP`): the text as one string with a marker character where
 // each footnote is referred to, a list saying which footnote each marker is, and the notes'
 // own text. The HTML and that string are the same text, so a reference is found in the HTML by
-// the letters that come before it (`needle`: white space differs between the two, letters do not).
+// counting letters: the two are walked side by side, letter for letter (white space differs between
+// them, letters do not), and a reference goes in when the count before it is reached.
 export const DOCS_CLIP = 'application/x-vnd.google-docs-document-slice-clip+wrapped';
 const FN = '\u0002';   // around the number of a pasted footnote until the editor gives it a label
 function docsFootnotes(wrapped) {
@@ -52,11 +53,16 @@ function docsFootnotes(wrapped) {
     const at = [];
     slices(r, 'footnote').forEach((x, i) => { if (x && x.fs_id && related[x.fs_id]) at.push([i, x.fs_id]); });
     const marks = new Set(at.map(([i]) => i));
-    const refs = at.map(([i, id]) => {
-      let needle = '';
-      for (let j = i - 1; j >= 0 && needle.length < 24; j--) if (!marks.has(j) && !/[\s\u0000-\u001f]/.test(text[j])) needle = text[j] + needle;
-      return { needle, lines: noteLines(related[id], slices(related[id], 'link')) };
-    });
+    // `letters` is the text without its white space and markers; each reference knows how many
+    // letters come before it, and whether it is the first thing in its paragraph.
+    let letters = '', fresh = true, k = 0;
+    const refs = [];
+    for (let i = 0; i < text.length; i++) {
+      if (marks.has(i)) { const id = at[k++][1]; refs.push({ at: letters.length, first: fresh, lines: noteLines(related[id], slices(related[id], 'link')) }); continue; }
+      if (text[i] === '\n') fresh = true;
+      else if (!/[\s\u0000-\u001f]/.test(text[i])) { letters += text[i]; fresh = false; }
+    }
+    refs.letters = letters;
     return refs.length ? refs : null;
   } catch { return null; }
 }
@@ -64,7 +70,7 @@ function docsFootnotes(wrapped) {
 function noteLines(slice, links) {
   const text = slice.dsl_spacers || '';
   let out = '', run = '', url = null;
-  const close = () => { const t = run.trim(); out += url && t && !run.includes('\n') ? run.replace(t, linkMd(t, url)) : run; run = ''; };
+  const close = () => { const t = run.trim(); out += url && t && !run.includes('\n') ? run.replace(t, () => linkMd(t, url)) : run; run = ''; };
   for (let i = 0; i < text.length; i++) {
     const l = links[i];
     if (l && 'lnks_link' in l) { close(); url = l.lnks_link && /^(?:https?:\/\/|mailto:)\S/i.test(l.lnks_link.ulnk_url || '') ? l.lnks_link.ulnk_url : null; }
@@ -81,21 +87,23 @@ function read(root, notes) {
   const out = [];
   out.links = 0; out.notes = [];
   // Text goes into buf through here, which puts a footnote's reference after the letters it follows.
-  let next = 0, stream = '';
+  let next = 0, seen = 0;   // the next reference to place, and how many of Docs' letters have gone by
   const keepsLines = (n) => { for (let p = n.parentNode, i = 0; p && p.nodeType === 1 && i < 4; p = p.parentNode, i++) { const m = /white-space\s*:\s*([a-z-]+)/i.exec(style(p)); if (m) return /^(pre|pre-wrap|pre-line|break-spaces)$/i.test(m[1]); } return false; };
+  const place = (k) => { buf += `[^${FN}${k}${FN}]`; out.notes.push(k); };
   const text = (node) => {
     // Where white space is kept (chat messages, posts), a new line in the text is a new line.
     const s = keepsLines(node) ? node.nodeValue.replace(/[^\S\n]+/g, ' ').replace(/ ?\n ?/g, '\n') : node.nodeValue.replace(/\s+/g, ' ');
     if (!notes || next >= notes.length) { buf += s; return; }
+    const D = notes.letters;
     for (const ch of s) {
+      if (ch === ' ' || ch === '\u00a0' || ch === '\n') { buf += ch; continue; }
+      // Docs' text can have a character the HTML has not (a picture is one): step over a few to find this letter again.
+      if (D.startsWith(ch, seen) === false) { for (let j = 1; j <= 6; j++) if (D.startsWith(ch, seen + j)) { seen += j; break; } }
+      // References passed on the way, and ones that open a paragraph, go before this letter.
+      while (next < notes.length && (notes[next].at < seen || (notes[next].at === seen && notes[next].first))) place(next++);
       buf += ch;
-      if (ch === ' ' || ch === '\u00a0' || ch === '\n') continue;
-      stream = (stream + ch).slice(-40);
-      // (Looking a few ahead: one that cannot be found, after a picture say, must not hold up the rest.)
-      for (let k = next; k < notes.length && k < next + 4; k++) {
-        if (!stream.endsWith(notes[k].needle)) continue;
-        buf += `[^${FN}${k}${FN}]`; out.notes.push(k); next = k + 1; k = next - 1;
-      }
+      if (D.startsWith(ch, seen)) seen += ch.length;
+      while (next < notes.length && notes[next].at === seen && !notes[next].first) place(next++);
     }
   };
   let joinAt = -1, joinClose = '';   // where a link just ended in buf, and its `](address)`: see linked()
@@ -127,18 +135,22 @@ function read(root, notes) {
     const start = buf.length, was = gen;
     walk();
     if (!/^(?:https?:\/\/|mailto:)\S/i.test(href) || gen !== was) return;
-    const added = buf.slice(start), text = added.trim();
+    let added = buf.slice(start), after = '';
+    // A footnote's reference at the end of the link's text goes after the link, not in it.
+    const refs = new RegExp(`(?:\\[\\^${FN}\\d+${FN}\\])+(\\s*)$`).exec(added);
+    if (refs) { after = refs[0].trimEnd(); added = added.slice(0, refs.index) + refs[1]; }
+    const text = added.trim();
     if (!text || /[\n\t\u0001]/.test(added)) return;
-    let md = linkMd(text, href);
+    let md = linkMd(text, href).replace(new RegExp(`\\\\\\[\\^${FN}(\\d+)${FN}\\\\\\]`, 'g'), `[^${FN}$1${FN}]`);
     let from = start;
     const close = md.startsWith('[') ? md.slice(md.lastIndexOf('](')) : '';
     // The same link in two runs (part of it bold, say) is one link.
-    if (close && joinAt === start && joinClose === close) { from = start - close.length; md = md.slice(1); }
+    const lead = added.slice(0, added.length - added.trimStart().length), trail = added.slice(added.trimEnd().length);
+    if (close && joinAt === start && joinClose === close) { from = start - close.length; md = lead + md.slice(1); }
     // "Wow!" straight before a link would make it a picture.
     else if (close && buf[start - 1] === '!' && added === added.trimStart()) { from = start - 1; md = `\\!${md}`; }
-    const lead = added.slice(0, added.length - added.trimStart().length), trail = added.slice(added.trimEnd().length);
-    buf = buf.slice(0, from) + (from === start ? lead : '') + md + trail;
-    joinAt = close && !trail ? buf.length : -1; joinClose = close;
+    buf = buf.slice(0, from) + (from === start ? lead : '') + md + after + trail;
+    joinAt = close && !trail && !after ? buf.length : -1; joinClose = close;
     out.links++;
   };
 
@@ -149,12 +161,25 @@ function read(root, notes) {
     if (t === 'BR') { buf += '\n'; return; }
     if (stop && stop(n)) return;
     if (t === 'PRE') { const p = pre(n); if (p) { brk(); buf += `${PRE}${pres.push(p) - 1}\n`; } return; }
-    if ((t === 'TD' || t === 'TH') && n.previousElementSibling) buf += '\t';
+    if ((t === 'TD' || t === 'TH') && n.previousElementSibling) buf += '\t';   // a table inside an item: its cells on one line
     const blk = BLOCK.has(t);
     if (blk) brk();
     if (t === 'A') linked(n, () => { for (const c of n.childNodes) inline(c, stop); });
     else for (const c of n.childNodes) inline(c, stop);
     if (blk) brk();
+  };
+  // A table of rows and columns is written as a Markdown table, its first row the heading.
+  // Not every <table> is one: pages and mail are laid out with them. One with a list or
+  // another table in it, a single row or column, or rows of different lengths is read as
+  // ordinary blocks instead (null).
+  const table = (el) => {
+    if (el.querySelector('table, ul, ol, li, pre')) return null;
+    const rows = [...el.querySelectorAll('tr')].map((tr) => [...tr.children].filter((c) => tag(c) === 'TD' || tag(c) === 'TH'));
+    if (rows.length < 2 || rows[0].length < 2 || rows.some((r) => r.length !== rows[0].length)) return null;
+    const cells = rows.map((r) => r.map((c) => { for (const k of c.childNodes) inline(k); return lines().join(' ').replace(/\|/g, '\\|'); }));
+    if (cells.some((r) => r.some((c) => c.length > 300))) return null;
+    const row = (r) => `| ${r.join(' | ')} |`;
+    return [row(cells[0]), row(cells[0].map(() => '---')), ...cells.slice(1).map(row)];
   };
   const hasBlock = (n) => { for (const c of n.childNodes) if (c.nodeType === 1 && (BLOCK.has(tag(c)) || isList(c) || tag(c) === 'LI' || hasBlock(c))) return true; return false; };
 
@@ -230,8 +255,8 @@ function read(root, notes) {
     if (level) { wordItem(n, level); return; }
     if (t === 'BR') { buf += '\n'; return; }
     if (t === 'PRE') { flush(); const p = pre(n); if (p) out.push({ lines: p }); return; }
+    if (t === 'TABLE') { const rows = table(n); if (rows) { flush(); out.push({ lines: rows }); return; } }
     if (BLOCK.has(t) || hasBlock(n)) {
-      if ((t === 'TD' || t === 'TH') && n.previousElementSibling) buf += '\t';   // (inline() does this for a cell with only text in it)
       if (BLOCK.has(t)) { flush(TIGHT.has(t)); wordCounts.length = 0; }
       for (const c of n.childNodes) block(c);
       if (BLOCK.has(t)) flush(TIGHT.has(t));
@@ -305,7 +330,13 @@ export function listsFromHtml(doc, plain = '', docsClip = '') {
     // The notes that were found a place, in the order of their references: `n` is the number between the FN marks.
     lines.notes = entries.notes.map((k) => ({ n: k, lines: notes[k].lines }));
     // A phrase copied with a space at either end keeps it: it is going into a sentence.
-    if (lines.length === 1 && !lines.listFirst) { const t = body.textContent; if (/^\s/.test(t)) lines[0] = ` ${lines[0]}`; if (/\s$/.test(t)) lines[0] += ' '; }
+    // (White space straight inside <body> is how the HTML was laid out, not something copied.)
+    if (lines.length === 1 && !lines.listFirst) {
+      const texts = [];
+      for (let w = body.ownerDocument.createTreeWalker(body, 4), t = w.nextNode(); t; t = w.nextNode()) if (t.parentNode !== body && t.nodeValue) texts.push(t.nodeValue);
+      if (texts.length && /^\s/.test(texts[0])) lines[0] = ` ${lines[0]}`;
+      if (texts.length && /\s$/.test(texts[texts.length - 1])) lines[0] += ' ';
+    }
     return lines;
   };
   const word = [...body.querySelectorAll('[style*="mso-list"]')].filter(wordLevel);
