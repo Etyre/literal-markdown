@@ -1,7 +1,7 @@
 // Lists on the clipboard. Other programs put a copied list on the clipboard twice: as plain
 // text, where the bullets and the nesting are usually gone, and as HTML, where they are not.
-// This reads the HTML and writes the lists as Markdown. Only lists: every other block comes
-// out as its plain text, and bold, links and the like inside an item are not carried over.
+// This reads the HTML and writes the lists as Markdown, and links as [text](address). Nothing
+// else: every other block comes out as its plain text, and bold and the like are not carried over.
 // It takes a parsed document (DOMParser's) and has no editor in it.
 
 const BLOCK = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'MAIN', 'ASIDE', 'NAV', 'TABLE', 'THEAD', 'TBODY', 'TR', 'PRE', 'DL', 'DT', 'DD', 'FIGURE', 'FIGCAPTION', 'HR', 'ADDRESS', 'FORM']);
@@ -28,10 +28,11 @@ const literal = (l) => l.replace(/^([-+*])(?=\s|$)/, '\\$1').replace(/^(\d+)([.)
 // for text of an item that comes after a list nested in it.
 function read(root) {
   const out = [];
-  let buf = '';
+  out.links = 0;
+  let buf = '', gen = 0;   // gen counts the times buf was emptied, for linked()
   const flush = (tight = false) => {
     const lines = tidy(buf), empty = !lines.length && buf.includes('\n');
-    buf = '';
+    buf = ''; gen++;
     if (lines.length) out.push({ lines, tight }); else if (empty && tight) out.push({ gap: true });
   };
   const brk = () => { if (buf && !buf.endsWith('\n')) buf += '\n'; };
@@ -44,7 +45,24 @@ function read(root) {
   };
   const PRE = '\u0001';   // stands in a buffer for the lines of a <pre>, which tidy must not touch
   const pres = [];
-  const lines = () => { const ls = []; for (const l of tidy(buf)) { if (l.startsWith(PRE)) ls.push(...pres[+l.slice(1)]); else ls.push(l); } buf = ''; return ls; };
+  const lines = () => { const ls = []; for (const l of tidy(buf)) { if (l.startsWith(PRE)) ls.push(...pres[+l.slice(1)]); else ls.push(l); } buf = ''; gen++; return ls; };
+  // A link: `walk` adds its text to buf, which is then wrapped as [text](address). Only an
+  // address that leads somewhere from a document (not "#top", not a script), and only text on
+  // one line. A link whose text is its own address stays the bare address.
+  const linked = (a, walk) => {
+    const href = (a.getAttribute('href') || '').trim();
+    const start = buf.length, was = gen;
+    walk();
+    if (!/^(?:https?:\/\/|mailto:)\S/i.test(href) || gen !== was) return;
+    const added = buf.slice(start), text = added.trim();
+    if (!text || /[\n\t\u0001]/.test(added)) return;
+    const bare = (u) => u.replace(/^(?:https?:\/\/|mailto:)/i, '').replace(/\/$/, '');
+    const url = href.replace(/\s/g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/</g, '%3C').replace(/>/g, '%3E');
+    const md = bare(text) === bare(href) ? (/^(?:https?:|mailto:|www\.)/i.test(text) || /^mailto:/i.test(href) ? text : href) : `[${text.replace(/([\[\]\\])/g, '\\$1')}](${url})`;
+    buf = buf.slice(0, start) + added.slice(0, added.length - added.trimStart().length) + md + added.slice(added.trimEnd().length);
+    out.links++;
+  };
+
   const inline = (n, stop) => {
     if (n.nodeType === 3) { buf += n.nodeValue.replace(/\s+/g, ' '); return; }
     if (n.nodeType !== 1 || skipped(n)) return;
@@ -55,7 +73,8 @@ function read(root) {
     if (t === 'TD' || t === 'TH') { if (buf && !buf.endsWith('\n')) buf += '\t'; }
     const blk = BLOCK.has(t);
     if (blk) brk();
-    for (const c of n.childNodes) inline(c, stop);
+    if (t === 'A') linked(n, () => { for (const c of n.childNodes) inline(c, stop); });
+    else for (const c of n.childNodes) inline(c, stop);
     if (blk) brk();
   };
   const hasBlock = (n) => { for (const c of n.childNodes) if (c.nodeType === 1 && (BLOCK.has(tag(c)) || isList(c) || tag(c) === 'LI' || hasBlock(c))) return true; return false; };
@@ -112,7 +131,8 @@ function read(root) {
       if (n.nodeType !== 1 || skipped(n)) return;
       if (tag(n) === 'BR' && !skipping && !ignored) { buf += '\n'; return; }
       ignored = ignored || /mso-list:\s*Ignore/i.test(style(n));
-      for (const c of n.childNodes) walk(c, ignored);
+      if (tag(n) === 'A' && !ignored && !skipping) linked(n, () => { for (const c of n.childNodes) walk(c, ignored); });
+      else for (const c of n.childNodes) walk(c, ignored);
     };
     walk(p, false);
     const m = /^\s*\(?(?:(\d+)|[a-z]{1,4})[.)]/i.exec(marker.replace(/\u00a0/g, ' '));
@@ -190,7 +210,7 @@ function write(entries) {
 const MARKER = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]/gm, NESTED_MARKER = /^[ \t]+(?:[-*+]|\d+[.)])[ \t]/m;
 
 // The lines to paste for this HTML, or null to paste the plain text as it is: when the HTML
-// has no list, or when the plain text is Markdown already (as copied from a Markdown editor),
+// has no list and no link, or when the plain text is Markdown already (as copied from a Markdown editor),
 // which says more than the HTML does. "Markdown already" is markers on about as many lines
 // as there are items, not one line somewhere that happens to start with a dash.
 export function listsFromHtml(doc, plain = '') {
@@ -198,11 +218,16 @@ export function listsFromHtml(doc, plain = '') {
   if (!body) return null;
   const word = [...body.querySelectorAll('[style*="mso-list"]')].filter(wordLevel);
   const count = body.querySelectorAll('li').length + word.length;
-  if (!count) return null;
+  if (!count) {
+    // No list: the HTML is only worth reading for its links, and not if the plain text has them written out already.
+    if (!body.querySelector('a[href]') || /\]\([^)\s]+\)/.test(plain)) return null;
+    const entries = read(body);
+    return entries.links ? write(entries) : null;
+  }
   const nested = !!body.querySelector('ul ul, ul ol, ol ul, ol ol, ul[data-indent], ol[data-indent], li[class*="ql-indent-"]') || word.some((p) => wordLevel(p) > 1);
   const marked = (plain.match(MARKER) || []).length;
   if (marked * 2 >= count && (!nested || NESTED_MARKER.test(plain))) return null;
   const entries = read(body);
-  if (!entries.some((e) => e.level != null)) return null;
+  if (!entries.some((e) => e.level != null) && !entries.links) return null;
   return write(entries);
 }

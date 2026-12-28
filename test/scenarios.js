@@ -593,6 +593,12 @@ module.exports = async (t) => {
   check('a numbered heading from Word is not a list item', await pasteInto('', 0, `<h1 style='mso-list:l0 level1 lfo1'>Intro</h1><p>Body</p>`, 'Intro\nBody'), 'Intro\nBody');
   check('Slack, where a deeper run of items is a list of its own', await pasteInto('', 0, '<ul data-indent="0"><li>a</li></ul><ul data-indent="1"><li>b</li></ul><ul data-indent="0"><li>c</li></ul>'), '- a\n  - b\n- c');
   check('Quill, where the kind and depth are on each item', await pasteInto('', 0, '<ol><li data-list="bullet">a</li><li data-list="bullet" class="ql-indent-1">b</li><li data-list="unchecked">c</li></ol>'), '- a\n  - b\n- [ ] c');
+  check('links in a pasted list are kept', await pasteInto('', 0, '<ul><li>see <a href="https://a.example/x y"><span>the page</span></a>.</li><li><a href="#top">up</a></li><li><a href="https://b.example/">https://b.example</a></li></ul>'), '- see [the page](https://a.example/x%20y).\n- up\n- https://b.example');
+  check('and in pasted text with no list', await pasteInto('before  after', 7, '<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-2"><span>read </span><a href="https://c.example/a_(b)"><span>this [one]</span></a><span> now</span></b>', 'read this [one] now'), 'before read [this \\[one\\]](https://c.example/a_%28b%29) now after');
+  check('paragraphs with a link keep a blank line between them', await pasteInto('', 0, '<p>One <a href="mailto:a@b.example">mail me</a></p><p>Two</p>', 'One mail me\n\nTwo'), 'One [mail me](mailto:a@b.example)\n\nTwo');
+  check('an address copied as a link to itself is pasted as the address', await pasteInto('', 0, '<a href="https://d.example/path">https://d.example/path</a>', 'https://d.example/path'), 'https://d.example/path');
+  check('plain text that has its links written out is pasted as it is', await pasteInto('', 0, '<p><a href="https://e.example">e</a> and <b>f</b></p>', '[e](https://e.example) and **f**'), '[e](https://e.example) and **f**');
+  check('a link is not written into a code block', await pasteInto('```\n\n```', 4, '<a href="https://e.example">e</a>', 'e'), '```\ne\n```');
   const { clipboard } = require('electron'), readText = clipboard.readText;
   clipboard.readText = () => 'One\nTwo';   // not the real clipboard: that is the person's
   await setDoc('ab', 1); await menu('paste-plain'); await wait(200);

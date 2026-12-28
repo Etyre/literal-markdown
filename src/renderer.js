@@ -939,7 +939,8 @@ function pasteLists(view, lines) {
   // on an empty item keeps that item's marker.
   const lastLine = doc.lineAt(sel.to), rest = lastLine.text.slice(sel.to - lastLine.from);
   let tail = '';
-  if (rest.trim()) tail = marker ? `\n${lead}${marker}` : ITEM.test(rest.trimStart()) ? `\n${lead}` : `\n${gap}\n${lead}`;
+  if (!listLast && lines.length === 1) tail = '';   // a phrase pasted into a sentence stays in it
+  else if (rest.trim()) tail = marker ? `\n${lead}${marker}` : ITEM.test(rest.trimStart()) ? `\n${lead}` : `\n${gap}\n${lead}`;
   else if (listLast && lastLine.number < doc.lines) { const next = text(doc.line(lastLine.number + 1)); if (next.trim() && !ITEM.test(next)) tail = `\n${gap}`; }
   const cursor = from + head.length + body.length;
   view.dispatch({ changes: { from, to: sel.to, insert: head + body + tail }, selection: { anchor: cursor }, scrollIntoView: true, userEvent: 'input.paste' });
