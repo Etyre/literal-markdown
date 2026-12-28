@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('literal', {
   createFile: (dir) => ipcRenderer.invoke('create-file', dir),
   renamePath: (from, to) => ipcRenderer.invoke('rename-path', from, to),
   sidebarMenu: (file, isDir) => ipcRenderer.invoke('sidebar-menu', file, isDir),
+  clipboardText: () => ipcRenderer.invoke('clipboard-text'),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   openFolderDialog: () => ipcRenderer.invoke('dialog-open-folder'),
   saveAsDialog: (defaultPath) => ipcRenderer.invoke('dialog-save-as', defaultPath),

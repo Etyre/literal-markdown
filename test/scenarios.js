@@ -533,6 +533,52 @@ module.exports = async (t) => {
   check('Raw shows the source', [await fnrefs(), await backs()], [[], 0]);
   await ev(`document.getElementById('mode-rendered').click()`); await wait(300);
 
+  // ---- Pasting a list from another program keeps its bullets and nesting
+  const pasteHtml = (html, plain = '') => ev(`(() => { const dt = new DataTransfer(); dt.setData('text/html', ${JSON.stringify(html)}); dt.setData('text/plain', ${JSON.stringify(plain)}); const e = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }); literalView.contentDOM.dispatchEvent(e); return literalView.state.doc.toString(); })()`);
+  const WEBLIST = '<meta charset="utf-8"><ul>\n<li>One\n<ul>\n<li>Two<ul><li>Three</li></ul></li>\n<li>Four</li>\n</ul>\n</li>\n<li>Five</li>\n</ul>';
+  await setDoc('', 0);
+  check('a nested list copied from a web page is pasted as nested bullets', await pasteHtml(WEBLIST, 'One\nTwo\nThree\nFour\nFive'), '- One\n  - Two\n    - Three\n  - Four\n- Five');
+  check('with the cursor after it', await ev(`literalView.state.selection.main.head === literalView.state.doc.length`), true);
+  await menu('undo');
+  check('and is one undo', await doc(), '');
+  await setDoc('', 0);
+  check('Google Docs, which nests a list beside the item', await pasteHtml('<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1"><ul style="margin:0"><li dir="ltr"><p dir="ltr" role="presentation"><span>A</span></p></li><ul><li dir="ltr"><p dir="ltr"><span>B</span><span> more</span></p></li></ul><li dir="ltr"><p dir="ltr"><span>C</span></p></li></ul></b>', 'A\nB more\nC'), '- A\n  - B more\n- C');
+  await setDoc('', 0);
+  check('bullets under numbers are indented to the number\'s text', await pasteHtml('<ol><li>a<ul><li>b</li></ul></li><li>c<ol start="5"><li>d</li></ol></li></ol>'), '1. a\n   - b\n2. c\n   5. d');
+  await setDoc('', 0);
+  check('paragraphs around the list keep a blank line from it', await pasteHtml('<h2>Title</h2><p>Intro <b>bold</b></p><ul><li>x</li><li>y<br>z</li></ul><p>Outro</p>'), 'Title\n\nIntro bold\n\n- x\n- y\n  z\n\nOutro');
+  await setDoc('', 0);
+  check('checkboxes become tasks', await pasteHtml('<ul><li class="task-list-item"><input type="checkbox" checked disabled> done</li><li role="checkbox" aria-checked="false"><p>todo</p></li></ul>'), '- [x] done\n- [ ] todo');
+  await setDoc('', 0);
+  const WORDLIST = `<html><body><p class=MsoNormal>Before</p><p class=MsoListParagraphCxSpFirst style='text-indent:-.25in;mso-list:l0 level1 lfo1'><![if !supportLists]><span style='font-family:Symbol'><span style='mso-list:Ignore'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;</span></span></span><![endif]>First</p><p class=MsoListParagraphCxSpMiddle style='margin-left:1.0in;mso-list:l0 level2 lfo1'><!--[if !supportLists]--><span style='font-family:"Courier New"'><span style='mso-list:Ignore'>o<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;</span></span></span><!--[endif]-->Second</p><p class=MsoListParagraphCxSpLast style='mso-list:l1 level1 lfo2'><![if !supportLists]><span style='mso-list:Ignore'>1.<span>&nbsp;&nbsp;</span></span><![endif]>Third</p></body></html>`;
+  check('Word, whose items are paragraphs that name their level', await pasteHtml(WORDLIST, '•\tFirst\no\tSecond\n1.\tThird'), 'Before\n\n- First\n  - Second\n1. Third');
+  await setDoc('', 0);
+  check('HTML with no list in it is pasted as its plain text', await pasteHtml('<p><b>bold</b> text</p>', 'bold text'), 'bold text');
+  await setDoc('', 0);
+  check('plain text that is Markdown already is pasted as it is', await pasteHtml(WEBLIST, '- **One**\n  - Two\n    - Three\n  - Four\n- Five'), '- **One**\n  - Two\n    - Three\n  - Four\n- Five');
+  await setDoc('', 0);
+  check('but not when it has markers and no nesting where the HTML has', await pasteHtml(WEBLIST, '* One\n* Two\n* Three\n* Four\n* Five'), '- One\n  - Two\n    - Three\n  - Four\n- Five');
+  const NEST = '<ul><li>x<ul><li>y</li></ul></li></ul>';
+  await setDoc('- top\n  - ', 10);
+  check('on an empty item the first pasted item takes its place, the rest under its indent', await pasteHtml(NEST), '- top\n  - x\n    - y');
+  await setDoc('> ', 2);
+  check('in a quote every line keeps the quote', await pasteHtml('<p>p</p>' + NEST), '> p\n>\n> - x\n>   - y');
+  await setDoc('some text here', 9);
+  check('in the middle of a line the list starts a line of its own, and what followed goes below it', await pasteHtml(NEST), 'some text\n- x\n  - y\n\n here');
+  await setDoc('```\ncode\n```', 4);
+  check('in a code block the plain text is pasted', await pasteHtml(NEST, 'x\ny'), '```\nx\nycode\n```');
+  await setDoc('| a | b |\n|---|---|\n| 1 | 2 |', 22);
+  check('and in a table', (await pasteHtml(NEST, 'x y')).includes('| x y1 |'), true);
+  await setDoc('ab', 0, 2);
+  check('a pasted list replaces the selection', await pasteHtml('<ul><li>q</li></ul>'), '- q');
+  await setDoc('', 0);
+  check('a broken clipboard does not stop the paste', await pasteHtml('<ul><li><ul></ul></li><li></li></ul><ol start="x"><li>&nbsp;</li></ol>', 'zz').then((d) => typeof d), 'string');
+  const { clipboard } = require('electron'), readText = clipboard.readText;
+  clipboard.readText = () => 'One\nTwo';   // not the real clipboard: that is the person's
+  await setDoc('ab', 1); await menu('paste-plain'); await wait(200);
+  clipboard.readText = readText;
+  check('Edit > Paste as Plain Text puts the clipboard\'s text in as it is', await doc(), 'aOne\nTwob');
+
   // ---- Keys the menu owns must not be taken by the editor first
   const swallowed = await ev(`(() => {
     const keys = [['l', 76, true], ['\\\\', 220, true], ['\\\\', 220, false], ['k', 75, false], ['e', 69, false], ['x', 88, true], ['7', 55, true], ['8', 56, true], ['9', 57, true], ['s', 83, false], ['n', 78, false], ['o', 79, false], ['d', 68, false]];

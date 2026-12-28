@@ -7,7 +7,7 @@
 // folders, sidebar, Rendered/Raw). The Find-panel draft is in the renderer's localStorage under
 // the same folder. There is no log file: this is a foreground app, errors show in the window
 // or in View > Toggle Developer Tools. The installed copy is /Applications/Literal.app.
-const { app, BrowserWindow, BaseWindow, Menu, dialog, ipcMain, shell, screen } = require('electron');
+const { app, BrowserWindow, BaseWindow, Menu, dialog, ipcMain, shell, screen, clipboard } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -459,7 +459,10 @@ function buildMenu() {
         { label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: () => send('undo') },
         { label: 'Redo', accelerator: 'Shift+CmdOrCtrl+Z', click: () => send('redo') },
         { type: 'separator' },
-        { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
+        { role: 'cut' }, { role: 'copy' }, { role: 'paste' },
+        // Paste turns a copied list into Markdown bullets (src/paste.js); this one never does.
+        { label: 'Paste as Plain Text', accelerator: 'Shift+CmdOrCtrl+V', click: () => send('paste-plain') },
+        { role: 'selectAll' },
         { type: 'separator' },
         { label: 'Find…', accelerator: 'CmdOrCtrl+F', click: () => send('find') },
         { label: 'Find Next', accelerator: 'CmdOrCtrl+G', click: () => send('find-next') },
@@ -696,6 +699,7 @@ function openExternal(url) { if (/^(https?|mailto):/i.test(String(url))) shell.o
 // an empty window that the next file opened may use.
 ipcMain.on('open-settled', (e) => { const rec = recOf(e.sender); if (rec) rec.claimed = null; });
 ipcMain.handle('file-unavailable', (e) => { const rec = recOf(e.sender); if (rec) rec.unloaded = true; });
+ipcMain.handle('clipboard-text', () => clipboard.readText());
 ipcMain.handle('open-external', (_e, url) => openExternal(url));
 ipcMain.handle('dialog-open-folder', async (e) => {
   const r = await dialog.showOpenDialog(winOf(e.sender), { properties: ['openDirectory'] });

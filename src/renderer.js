@@ -14,6 +14,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, ensureSyntaxTree, indentUnit } from '@codemirror/language';
 import { merge3, keepDroppedSides, joinTouching, isConflictMarker, CONFLICT_START } from './merge.js';
 import { footnotes, numbering, relabel, renumber, noteSlot } from './footnote.js';
+import { listsFromHtml } from './paste.js';
 import { prefixOf, cellAt, rowParts, parseTable, formatTable, emptyTable, rowsFromText, addRow, removeRow } from './table.js';
 
 const api = window.literal;
@@ -899,6 +900,38 @@ function insertTable(view) {
   view.focus();
 }
 
+// ---- Pasting a list. A list copied from another program (a web page, Google Docs, Notes,
+// Word) arrives as plain text without its bullets or nesting, and as HTML with them. The paste
+// is taken over only when that HTML has a list in it (src/paste.js); the lines go in at the
+// cursor, each under the indent or quote marker of the line they land on. On an empty list
+// item the first pasted item takes that item's place instead of nesting a second marker in it.
+// Returns false for the places where the plain text is what belongs: code and tables.
+function pasteLists(view, lines) {
+  const state = view.state, sel = state.selection.main;
+  const line = state.doc.lineAt(sel.from);
+  if (inCode(state, line) || tableAt(state)) return false;
+  for (let nd = wholeTree(state).resolveInner(sel.from, -1); nd; nd = nd.parent) if (nd.name === 'InlineCode') return false;
+  const before = line.text.slice(0, sel.from - line.from);
+  const listFirst = /^(?:- |\d+\. )/.test(lines[0]);
+  const m = /^((?:[ \t]*>)*[ \t]*)((?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?$/.exec(before);
+  let from = sel.from, lead, head = '';
+  if (m) {
+    lead = m[1];
+    if (m[2] && listFirst) from = line.from + lead.length;
+    else if (m[2]) lead += ' '.repeat(m[2].length);
+  } else {
+    lead = /^(?:[ \t]*>)*[ \t]*/.exec(line.text)[0];
+    if (listFirst) head = `\n${lead}`;
+  }
+  const body = lines.map((l, i) => (i === 0 ? l : l ? lead + l : lead.trimEnd())).join('\n');
+  // Text left after the cursor goes on a line of its own, after a blank one: straight under
+  // the list it would be read as more of the last item.
+  const lastLine = state.doc.lineAt(sel.to), rest = lastLine.text.slice(sel.to - lastLine.from);
+  const tail = !rest.trim() ? '' : /^[ \t]*(?:[-*+]|\d+[.)])[ \t]/.test(rest) ? `\n${lead}` : `\n${lead.trimEnd()}\n${lead}`;
+  view.dispatch({ changes: { from, to: sel.to, insert: head + body + tail }, selection: { anchor: from + head.length + body.length }, scrollIntoView: true, userEvent: 'input.paste' });
+  return true;
+}
+
 // ---- Footnotes. Insert Footnote puts `[^n]` at the cursor and an empty `[^n]: ` note among
 // the notes at the end, with the cursor in it, and gives every numbered footnote the number
 // its place in the text calls for. With the cursor in a note it goes back to the text, and
@@ -1330,6 +1363,17 @@ function makeState(text) {
           if (v.state.selection.main.empty) {
             if (!typeThroughCloser(v, e.data)) return false;
           } else typeOverSelection(v, e.data);
+          e.preventDefault();
+          return true;
+        },
+        // See pasteLists. Anything that goes wrong here leaves the ordinary paste to happen.
+        paste(e, v) {
+          try {
+            const cd = e.clipboardData, html = cd && cd.getData('text/html');
+            if (!html || (cd.files && cd.files.length)) return false;
+            const lines = listsFromHtml(new DOMParser().parseFromString(html, 'text/html'), cd.getData('text/plain'));
+            if (!lines || !pasteLists(v, lines)) return false;
+          } catch (err) { console.error('paste as list failed', err); return false; }
           e.preventDefault();
           return true;
         },
@@ -2002,6 +2046,13 @@ async function boot() {
       // field. There they belong to that field, not to the document behind it.
       case 'undo': if (inField()) document.execCommand('undo'); else undo(view); return;
       case 'redo': if (inField()) document.execCommand('redo'); else redo(view); return;
+      case 'paste-plain': {
+        const text = await api.clipboardText();
+        if (!text) return;
+        if (inField()) document.execCommand('insertText', false, text);
+        else { view.dispatch(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: 'input.paste' }); view.focus(); }
+        return;
+      }
       case 'find': toggleFind(view); return;
       case 'bold': if (!inField()) toggleWrap(view, '**'); return;
       case 'italic': if (!inField()) toggleWrap(view, '_'); return;
