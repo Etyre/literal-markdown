@@ -834,6 +834,16 @@ module.exports = async (t) => {
     fs.writeFileSync(`${folder}/zz/plan b.md`, 'x\n');
     await ev(`window.dispatchEvent(new Event('focus'))`); await wait(500);
     check('a file made in the background joins the matches on focus', (await rows())[0], 'plan b.md|zz');
+    await ev(`document.getElementById('file-filter').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, keyCode: 229, bubbles: true, cancelable: true }))`); await wait(300);
+    check('an Enter that belongs to an input method does not open a file', await text('#status-file'), `${folder}/zz/inner/quarterly plan.md`);
+    fs.writeFileSync(`${folder}/zz/cafe\u0301 list.md`, 'x\n');
+    await ev(`window.dispatchEvent(new Event('focus'))`); await wait(500);
+    await typeIn('caf\u00e9');
+    check('an accented name stored as letter + accent is found', (await rows()).length, 1);
+    await key('Escape'); await wait(300);
+    fs.writeFileSync(`${folder}/zz/plan c.md`, 'x\n');
+    await typeIn('plan c');
+    check('a search started from an empty box reads the folder again', await rows(), ['plan c.md|zz']);
     await key('Escape'); await wait(300);
     check('Escape empties the box, brings the tree back and returns to the text', [await ev(`document.getElementById('file-filter').value`), await ev(`document.querySelectorAll('#file-list li.dir').length`) >= treeBefore, await ev(`literalView.dom.contains(document.activeElement)`)], ['', true, true]);
     await ev(`document.getElementById('sidebar-collapse').click()`);

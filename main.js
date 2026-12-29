@@ -579,25 +579,45 @@ function listDir(dir) {
 }
 
 // Every file under a folder, for the sidebar's search box, which has to find files in folders
-// that were never expanded. Same rules as listDir (no dot-files, no node_modules). Capped, so
-// pointing a window at a home folder cannot stall the app; `more` says the cap was reached.
-// A folder reached twice through symlinks is walked once, which also stops a link loop.
-const ALL_MAX_FILES = 20000, ALL_MAX_DIRS = 4000;
-function listAll(root) {
-  const files = [], seen = new Set();
-  let more = false;
-  const walk = (dir) => {
-    if (more) return;
-    let real;
-    try { real = fs.realpathSync(dir); } catch { return; }
-    if (seen.has(real)) return;
-    if (seen.size >= ALL_MAX_DIRS) { more = true; return; }
+// that were never expanded. Same rules as listDir (no dot-files, no node_modules and the like).
+// Level by level, so that when a cap is reached it is the deepest folders that are left out:
+// depth-first, one project with ten thousand folders used up the whole allowance and the
+// projects after it in the alphabet were never looked at. Asynchronous, because a large folder
+// takes a few hundred milliseconds and a blocked main process freezes every window. `more`
+// says a cap was reached. A folder reached twice through symlinks is read once, which also
+// stops a link loop.
+const ALL_MAX_FILES = 30000, ALL_MAX_DIRS = 8000;
+async function listAll(root) {
+  const fsp = fs.promises, files = [], seen = new Set();
+  let more = false, level = [root];
+  const read = async (dir) => {
+    let real, entries;
+    try { real = await fsp.realpath(dir); } catch { return null; }
+    if (seen.has(real)) return null;
     seen.add(real);
-    const here = listDir(dir);
-    for (const f of here.files) { if (files.length >= ALL_MAX_FILES) { more = true; return; } files.push(f); }
-    for (const d of here.dirs) walk(d.path);
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return null; }
+    const out = { dirs: [], files: [] };
+    for (const ent of entries) {
+      if (ent.name.startsWith('.') || SKIP_DIRS.has(ent.name)) continue;
+      const full = path.join(dir, ent.name);
+      let isDir = ent.isDirectory();
+      if (ent.isSymbolicLink()) { try { isDir = (await fsp.stat(full)).isDirectory(); } catch { continue; } }
+      (isDir ? out.dirs : out.files).push({ name: ent.name, path: full });
+    }
+    return out;
   };
-  walk(root);
+  while (level.length && !more) {
+    const next = [];
+    for (let i = 0; i < level.length && !more; i += 16) {
+      if (seen.size + 16 > ALL_MAX_DIRS) { more = true; break; }
+      for (const r of await Promise.all(level.slice(i, i + 16).map(read))) {
+        if (!r) continue;
+        for (const f of r.files) { if (files.length >= ALL_MAX_FILES) { more = true; break; } files.push(f); }
+        for (const d of r.dirs) next.push(d.path);
+      }
+    }
+    level = next;
+  }
   return { files, more };
 }
 

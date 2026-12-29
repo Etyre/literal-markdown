@@ -1837,7 +1837,7 @@ function renderTree() {
   if (renaming) return;   // redrawing would throw away the name being typed; finishing the rename redraws
   const ul = $('file-list');
   ul.innerHTML = '';
-  if (current.folder && filter.query.trim()) renderMatches(ul);
+  if (filter.query.trim()) renderMatches(ul);
   else if (current.folder) renderDir(current.folder, ul, 0);
   markActive();
 }
@@ -1881,28 +1881,48 @@ function renderDir(dir, ul, depth) {
 // folder, whose path contains every word typed. The tree only knows the folders that have
 // been expanded, so the whole folder is listed once by the main process and kept until the
 // next refresh. The text is saved with the window's state as it is typed.
-const filter = { query: '', all: null, more: false, sel: 0, shown: [] };
+const filter = { query: '', all: null, more: false, sel: 0, selPath: null, shown: [], loading: null, again: false };
 const MATCH_ROWS = 300;
-async function loadAll() {
-  const folder = current.folder;
-  const r = await api.listAll(folder);
-  if (folder !== current.folder) return;   // the window moved to another folder meanwhile
-  filter.all = r.files; filter.more = r.more;
+// One listing at a time: letters typed while one is on its way wait for it. `fresh` asks for
+// another once it lands, for when the folder is known to have changed meanwhile.
+function loadAll(fresh) {
+  if (filter.loading) { if (fresh) filter.again = true; return filter.loading; }
+  filter.loading = (async () => {
+    try {
+      do {
+        filter.again = false;
+        const folder = current.folder;
+        if (!folder) break;
+        const r = await api.listAll(folder);
+        if (folder === current.folder) { filter.all = r.files; filter.more = r.more; }
+        else if (filter.query.trim()) filter.again = true;   // the window moved to another folder meanwhile
+      } while (filter.again);
+    } catch (err) { console.error(err); }
+    filter.loading = null;
+  })();
+  return filter.loading;
 }
 function setFilter(q) {
   if (q === filter.query) return;
-  filter.query = q; filter.sel = 0;
+  const was = filter.query.trim();
+  filter.query = q; filter.sel = 0; filter.selPath = null;
   if ($('file-filter').value !== q) $('file-filter').value = q;
   api.setState({ filter: q });
-  if (q.trim() && !filter.all && current.folder) loadAll().then(renderTree);
+  // A search that starts from an empty box reads the folder again: files come and go while
+  // the window stays in front, and the last listing may be from long ago.
+  if (!q.trim()) filter.all = null;
+  else if (current.folder && (!was || !filter.all)) loadAll(!was).then(renderTree);
   renderTree();
 }
+// Compared in one Unicode form: macOS can hand back an accented name as letter + accent,
+// and the keyboard types the single character.
+const fold = (s) => s.normalize('NFC').toLowerCase();
 function matchingFiles() {
-  const words = filter.query.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = fold(filter.query).split(/\s+/).filter(Boolean);
   const base = current.folder.length + 1, whole = words.join(' ');
   const out = [];
   for (const f of filter.all || []) {
-    const rel = f.path.slice(base).toLowerCase(), name = f.name.toLowerCase();
+    const rel = fold(f.path.slice(base)), name = fold(f.name);
     if (!words.every((w) => rel.includes(w))) continue;
     // A name that starts with what was typed, then a name that holds it, then a match that needs the folder's name.
     out.push({ f, rank: name.startsWith(whole) ? 0 : words.every((w) => name.includes(w)) ? 1 : 2 });
@@ -1913,10 +1933,13 @@ function matchingFiles() {
 function renderMatches(ul) {
   const note = (text) => { const li = document.createElement('li'); li.className = 'note'; li.textContent = text; ul.appendChild(li); };
   filter.shown = [];
+  if (!current.folder) { note('Open a folder to search it'); return; }
   if (!filter.all) { note('Looking…'); return; }
   const found = matchingFiles();
   filter.shown = found.slice(0, MATCH_ROWS);
-  filter.sel = Math.max(0, Math.min(filter.sel, filter.shown.length - 1));
+  // The highlight stays on its file when the list is re-read, not on its place in the list.
+  const kept = filter.selPath ? filter.shown.findIndex((f) => f.path === filter.selPath) : -1;
+  filter.sel = kept >= 0 ? kept : Math.max(0, Math.min(filter.sel, filter.shown.length - 1));
   const base = current.folder.length + 1;
   filter.shown.forEach((f, i) => {
     const li = document.createElement('li');
@@ -1937,11 +1960,13 @@ function renderMatches(ul) {
 function moveMatch(by) {
   if (!filter.shown.length) return;
   filter.sel = Math.max(0, Math.min(filter.shown.length - 1, filter.sel + by));
+  filter.selPath = filter.shown[filter.sel].path;
   const rows = $('file-list').querySelectorAll('li.match');
   rows.forEach((li, i) => li.classList.toggle('sel', i === filter.sel));
   if (rows[filter.sel]) rows[filter.sel].scrollIntoView({ block: 'nearest' });
 }
 function filterKey(e) {
+  if (e.isComposing || e.keyCode === 229) return;   // an input method is choosing a character: its Enter and arrows are not ours
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); moveMatch(e.key === 'ArrowDown' ? 1 : -1); }
   else if (e.key === 'Enter') {
     e.preventDefault();
@@ -1973,8 +1998,9 @@ async function revealInTree(file) {
   if (li) li.scrollIntoView({ block: 'nearest' });
 }
 
-async function loadFolder(folder, expanded = []) {
-  if (current.folder && current.folder !== folder) { filter.all = null; setFilter(''); }   // what was typed was about the other folder
+async function loadFolder(folder, expanded = [], restoring = false) {
+  // What was typed was about the folder before (or about none). At launch it is this folder's.
+  if (current.folder !== folder) { filter.all = null; if (!restoring) setFilter(''); }
   current.folder = folder;
   tree.expanded = new Set(expanded.filter((d) => d.startsWith(folder + '/')));
   $('folder-name').textContent = folder.split('/').pop();
@@ -1988,7 +2014,7 @@ async function refreshFolder() {
   await loadDir(current.folder);
   for (const d of tree.expanded) await loadDir(d);
   // The old list stays on screen until the new one arrives, so the matches do not blink.
-  if (filter.query.trim()) await loadAll(); else filter.all = null;
+  if (filter.query.trim()) await loadAll(true); else filter.all = null;
   renderTree();
 }
 // ---------- rename in place ----------
@@ -2028,6 +2054,7 @@ function startRename(p, done) {
   // Keys and clicks must not reach the row (which would open the file) or the editor.
   input.addEventListener('keydown', (e) => {
     e.stopPropagation();
+    if (e.isComposing || e.keyCode === 229) return;   // an input method's Enter picks a character, it does not finish the name
     if (e.key === 'Enter') { e.preventDefault(); finish(true); }
     else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
   });
@@ -2297,8 +2324,8 @@ async function boot() {
   if (st.sidebarHidden) setSidebar(false);
   if (st.outlineHidden) setOutline(false);
   // Before the folder is listed, so the box is never seen empty and the tree never flashes.
-  if (st.filter) { filter.query = st.filter; $('file-filter').value = st.filter; }
-  if (st.folder) await loadFolder(st.folder, st.expanded || []);
+  if (st.filter && typeof st.filter === 'string') { filter.query = st.filter; $('file-filter').value = st.filter; }
+  if (st.folder) await loadFolder(st.folder, st.expanded || [], true);
   if (st.file && !openedFromOS) {
     // A folder remembered as the file (older builds did this) is shown as the sidebar instead.
     // Anything else that cannot be edited (gone, binary, not UTF-8) is not loaded: this path is
