@@ -434,6 +434,7 @@ function buildMenu() {
         { label: 'New Window', accelerator: 'CmdOrCtrl+N', click: () => newWindow() },
         { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: () => openDialog(false) },
         { label: 'Open Folder…', accelerator: 'Shift+CmdOrCtrl+O', click: () => openDialog(true) },
+        { label: 'Find File in Folder…', accelerator: 'CmdOrCtrl+P', click: () => send('find-file') },
         {
           label: 'Open Recent',
           submenu: [
@@ -577,6 +578,29 @@ function listDir(dir) {
   return { dirs, files };
 }
 
+// Every file under a folder, for the sidebar's search box, which has to find files in folders
+// that were never expanded. Same rules as listDir (no dot-files, no node_modules). Capped, so
+// pointing a window at a home folder cannot stall the app; `more` says the cap was reached.
+// A folder reached twice through symlinks is walked once, which also stops a link loop.
+const ALL_MAX_FILES = 20000, ALL_MAX_DIRS = 4000;
+function listAll(root) {
+  const files = [], seen = new Set();
+  let more = false;
+  const walk = (dir) => {
+    if (more) return;
+    let real;
+    try { real = fs.realpathSync(dir); } catch { return; }
+    if (seen.has(real)) return;
+    if (seen.size >= ALL_MAX_DIRS) { more = true; return; }
+    seen.add(real);
+    const here = listDir(dir);
+    for (const f of here.files) { if (files.length >= ALL_MAX_FILES) { more = true; return; } files.push(f); }
+    for (const d of here.dirs) walk(d.path);
+  };
+  walk(root);
+  return { files, more };
+}
+
 // 'text' if the file can be opened in the editor, otherwise why not.
 function probeFile(file) {
   try {
@@ -600,6 +624,7 @@ function probeFile(file) {
 ipcMain.handle('read-file', (_e, file) => fs.readFileSync(file, 'utf8'));
 ipcMain.handle('write-file', (_e, file, text) => { fs.writeFileSync(file, text, 'utf8'); return true; });
 ipcMain.handle('list-folder', (_e, folder) => listDir(folder));
+ipcMain.handle('list-all', (_e, folder) => listAll(folder));
 ipcMain.handle('probe-file', (_e, file) => probeFile(file));
 ipcMain.handle('open-path', (_e, file) => shell.openPath(file));
 ipcMain.handle('open-new-window', (e, file) => {

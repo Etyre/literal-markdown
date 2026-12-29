@@ -61,6 +61,18 @@ body { background: var(--bg); color: var(--fg); font-family: var(--prose-font); 
 #mode-switch .mode:hover { color: var(--fg); }
 #mode-switch .mode.active { color: var(--fg); background: var(--bg); box-shadow: 0 1px 2px rgba(0,0,0,0.18); }
 
+/* The search box above the tree. While it has text the tree is replaced by a flat list of
+   matching files from the whole folder, each with the subfolder it is in. */
+#file-filter-wrap { flex: none; padding: 0 10px 8px; }
+#file-filter { -webkit-app-region: no-drag; width: 100%; box-sizing: border-box; font: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--faint); border-radius: 5px; padding: 3px 7px; outline: none; }
+#file-filter:focus { border-color: var(--accent); }
+#file-filter::placeholder { color: var(--muted); }
+#file-list li.file.match > .row { padding-left: 14px; gap: 8px; }
+#file-list li.match .name { flex: 0 1 auto; }
+#file-list li.match .where { flex: 1 1 0; min-width: 25%; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--muted); }
+#file-list li.match.sel > .row { background: rgba(127,127,127,0.18); }
+#file-list li.note { padding: 4px 14px; font-size: 12.5px; color: var(--muted); font-style: italic; }
+
 /* Folder tree: folders expand in place; files sit one step further in than their folder. */
 #file-list, #file-list ul { list-style: none; margin: 0; padding: 0; }
 #file-list { flex: 1; min-height: 0; padding-bottom: 20px; overflow-y: auto; -webkit-app-region: no-drag; }

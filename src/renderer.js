@@ -1837,7 +1837,8 @@ function renderTree() {
   if (renaming) return;   // redrawing would throw away the name being typed; finishing the rename redraws
   const ul = $('file-list');
   ul.innerHTML = '';
-  if (current.folder) renderDir(current.folder, ul, 0);
+  if (current.folder && filter.query.trim()) renderMatches(ul);
+  else if (current.folder) renderDir(current.folder, ul, 0);
   markActive();
 }
 function row(li, depth, onClick) {
@@ -1875,6 +1876,86 @@ function renderDir(dir, ul, depth) {
     ul.appendChild(li);
   }
 }
+// ---------- find a file (the box above the tree) ----------
+// While the box has text, the tree is replaced by a flat list of the files, anywhere under the
+// folder, whose path contains every word typed. The tree only knows the folders that have
+// been expanded, so the whole folder is listed once by the main process and kept until the
+// next refresh. The text is saved with the window's state as it is typed.
+const filter = { query: '', all: null, more: false, sel: 0, shown: [] };
+const MATCH_ROWS = 300;
+async function loadAll() {
+  const folder = current.folder;
+  const r = await api.listAll(folder);
+  if (folder !== current.folder) return;   // the window moved to another folder meanwhile
+  filter.all = r.files; filter.more = r.more;
+}
+function setFilter(q) {
+  if (q === filter.query) return;
+  filter.query = q; filter.sel = 0;
+  if ($('file-filter').value !== q) $('file-filter').value = q;
+  api.setState({ filter: q });
+  if (q.trim() && !filter.all && current.folder) loadAll().then(renderTree);
+  renderTree();
+}
+function matchingFiles() {
+  const words = filter.query.toLowerCase().split(/\s+/).filter(Boolean);
+  const base = current.folder.length + 1, whole = words.join(' ');
+  const out = [];
+  for (const f of filter.all || []) {
+    const rel = f.path.slice(base).toLowerCase(), name = f.name.toLowerCase();
+    if (!words.every((w) => rel.includes(w))) continue;
+    // A name that starts with what was typed, then a name that holds it, then a match that needs the folder's name.
+    out.push({ f, rank: name.startsWith(whole) ? 0 : words.every((w) => name.includes(w)) ? 1 : 2 });
+  }
+  out.sort((a, b) => a.rank - b.rank || a.f.name.localeCompare(b.f.name, undefined, { numeric: true, sensitivity: 'base' }) || a.f.path.localeCompare(b.f.path));
+  return out.map((o) => o.f);
+}
+function renderMatches(ul) {
+  const note = (text) => { const li = document.createElement('li'); li.className = 'note'; li.textContent = text; ul.appendChild(li); };
+  filter.shown = [];
+  if (!filter.all) { note('Looking…'); return; }
+  const found = matchingFiles();
+  filter.shown = found.slice(0, MATCH_ROWS);
+  filter.sel = Math.max(0, Math.min(filter.sel, filter.shown.length - 1));
+  const base = current.folder.length + 1;
+  filter.shown.forEach((f, i) => {
+    const li = document.createElement('li');
+    li.className = 'file match' + (isMarkdown(f.name) ? ' md' : '') + (i === filter.sel ? ' sel' : '');
+    li.dataset.path = f.path;
+    li.title = f.path;
+    const rw = row(li, 0, (e) => openFile(f.path, e.metaKey || e.ctrlKey));
+    rw.addEventListener('contextmenu', (e) => { e.preventDefault(); rowMenu(f.path, false); });
+    const name = document.createElement('span'); name.className = 'name'; name.textContent = f.name; rw.appendChild(name);
+    const dir = f.path.slice(base, f.path.length - f.name.length - 1);
+    if (dir) { const where = document.createElement('span'); where.className = 'where'; where.textContent = dir; rw.appendChild(where); }
+    ul.appendChild(li);
+  });
+  if (!found.length) note('No file matches');
+  else if (found.length > MATCH_ROWS) note(`${found.length - MATCH_ROWS} more; type more to narrow it down`);
+  if (filter.more) note('This folder is too large to search all of it');
+}
+function moveMatch(by) {
+  if (!filter.shown.length) return;
+  filter.sel = Math.max(0, Math.min(filter.shown.length - 1, filter.sel + by));
+  const rows = $('file-list').querySelectorAll('li.match');
+  rows.forEach((li, i) => li.classList.toggle('sel', i === filter.sel));
+  if (rows[filter.sel]) rows[filter.sel].scrollIntoView({ block: 'nearest' });
+}
+function filterKey(e) {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); moveMatch(e.key === 'ArrowDown' ? 1 : -1); }
+  else if (e.key === 'Enter') {
+    e.preventDefault();
+    const f = filter.shown[filter.sel];
+    if (f) openFile(f.path, e.metaKey || e.ctrlKey);
+  }
+  else if (e.key === 'Escape') { e.preventDefault(); setFilter(''); view.focus(); }
+}
+function focusFilter() {
+  setSidebar(true);
+  const box = $('file-filter');
+  box.focus(); box.select();
+}
+
 // Expand every folder between the open folder and `file`, so the active file is visible.
 async function revealInTree(file) {
   if (!current.folder || !file.startsWith(current.folder + '/')) return;
@@ -1893,6 +1974,7 @@ async function revealInTree(file) {
 }
 
 async function loadFolder(folder, expanded = []) {
+  if (current.folder && current.folder !== folder) { filter.all = null; setFilter(''); }   // what was typed was about the other folder
   current.folder = folder;
   tree.expanded = new Set(expanded.filter((d) => d.startsWith(folder + '/')));
   $('folder-name').textContent = folder.split('/').pop();
@@ -1905,6 +1987,8 @@ async function refreshFolder() {
   tree.cache.clear();
   await loadDir(current.folder);
   for (const d of tree.expanded) await loadDir(d);
+  // The old list stays on screen until the new one arrives, so the matches do not blink.
+  if (filter.query.trim()) await loadAll(); else filter.all = null;
   renderTree();
 }
 // ---------- rename in place ----------
@@ -1958,6 +2042,7 @@ function startRename(p, done) {
 async function newDocument() {
   if (renaming) return;
   if (dirty && !(await api.confirmDiscard())) return;
+  setFilter('');   // the new file's row has to be in the list for its name to be typed
   let file;
   if (current.folder) {
     const inTree = current.file && current.file.startsWith(current.folder + '/');
@@ -2127,6 +2212,8 @@ async function boot() {
   $('choose-folder').addEventListener('click', async () => { const f = await api.openFolderDialog(); if (f) loadFolder(f); });
   $('sidebar-collapse').addEventListener('click', () => setSidebar(false));
   $('new-file').addEventListener('click', newDocument);
+  $('file-filter').addEventListener('input', (e) => setFilter(e.target.value));
+  $('file-filter').addEventListener('keydown', filterKey);
   $('sidebar-handle').addEventListener('click', () => setSidebar(true));
   $('outline-collapse').addEventListener('click', () => setOutline(false));
   $('outline-handle').addEventListener('click', () => setOutline(true));
@@ -2140,7 +2227,8 @@ async function boot() {
       case 'save-as': return saveAs();
       case 'new-document': return newDocument();
       case 'reveal': return api.reveal(current.file);
-      case 'rename': if (current.file) { setSidebar(true); await revealInTree(current.file); startRename(current.file); } return;   // the name is edited in its sidebar row
+      case 'find-file': focusFilter(); return;
+      case 'rename': if (current.file) { setFilter(''); setSidebar(true); await revealInTree(current.file); startRename(current.file); } return;   // the name is edited in its sidebar row
       // The menu owns these keys, so they arrive here even while typing in the Find or rename
       // field. There they belong to that field, not to the document behind it.
       case 'undo': if (inField()) document.execCommand('undo'); else undo(view); return;
@@ -2208,6 +2296,8 @@ async function boot() {
   applyRaw(preferRaw);
   if (st.sidebarHidden) setSidebar(false);
   if (st.outlineHidden) setOutline(false);
+  // Before the folder is listed, so the box is never seen empty and the tree never flashes.
+  if (st.filter) { filter.query = st.filter; $('file-filter').value = st.filter; }
   if (st.folder) await loadFolder(st.folder, st.expanded || []);
   if (st.file && !openedFromOS) {
     // A folder remembered as the file (older builds did this) is shown as the sidebar instead.

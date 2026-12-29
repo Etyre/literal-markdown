@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('literal', {
   readFile: (file) => ipcRenderer.invoke('read-file', file),
   writeFile: (file, text) => ipcRenderer.invoke('write-file', file, text),
   listFolder: (folder) => ipcRenderer.invoke('list-folder', folder),
+  listAll: (folder) => ipcRenderer.invoke('list-all', folder),
   probeFile: (file) => ipcRenderer.invoke('probe-file', file),
   openPath: (file) => ipcRenderer.invoke('open-path', file),
   openInNewWindow: (file) => ipcRenderer.invoke('open-new-window', file),

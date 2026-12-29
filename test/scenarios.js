@@ -805,6 +805,47 @@ module.exports = async (t) => {
   await ev(`window.dispatchEvent(new Event('focus'))`); await wait(400);
   check('a file created in the background shows in the sidebar on focus', await ev(`[...document.querySelectorAll('#file-list .name')].some((n) => n.textContent === 'made-by-agent.md')`), true);
 
+  // ---- The search box above the file tree
+  {
+    const folder = await ev(`document.getElementById('folder-name').title`);
+    fs.mkdirSync(`${folder}/zz/inner`, { recursive: true });
+    fs.mkdirSync(`${folder}/node_modules/pkg`, { recursive: true });
+    fs.writeFileSync(`${folder}/zz/inner/quarterly plan.md`, '# Plan\n');
+    fs.writeFileSync(`${folder}/zz/plan notes.txt`, 'n\n');
+    fs.writeFileSync(`${folder}/node_modules/pkg/plan.md`, 'x\n');
+    const typeIn = async (q) => { await ev(`(() => { const b = document.getElementById('file-filter'); b.focus(); b.value = ${JSON.stringify(q)}; b.dispatchEvent(new Event('input', { bubbles: true })); })()`); await wait(400); };
+    const key = (k) => ev(`document.getElementById('file-filter').dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true }))`);
+    const rows = () => ev(`[...document.querySelectorAll('#file-list li.match')].map((li) => li.querySelector('.name').textContent + '|' + (li.querySelector('.where') ? li.querySelector('.where').textContent : ''))`);
+    const treeBefore = await ev(`document.querySelectorAll('#file-list li.dir').length`);
+    await typeIn('plan');
+    check('the search box finds files in folders that were never expanded, best name first', await rows(), ['plan notes.txt|zz', 'quarterly plan.md|zz/inner']);
+    check('and the tree is replaced by the matches', await ev(`document.querySelectorAll('#file-list li.dir').length`), 0);
+    await typeIn('INNER  plan');
+    check('every word has to be in the path, in any case', await rows(), ['quarterly plan.md|zz/inner']);
+    await typeIn('no such file anywhere');
+    check('nothing found says so', await text('#file-list li.note'), 'No file matches');
+    await typeIn('plan'); await wait(300);
+    check('what is typed is saved with the window', JSON.parse(disk(`${t.userData}/state.json`)).windows[0].filter, 'plan');
+    await key('ArrowDown');
+    check('the down arrow moves to the next match', await text('#file-list li.match.sel .name'), 'quarterly plan.md');
+    await key('Enter'); await wait(600);
+    check('Enter opens the chosen match', await text('#status-file'), `${folder}/zz/inner/quarterly plan.md`);
+    check('the matches stay after opening one, with the open file marked', [await rows(), await text('#file-list li.active .name')], [['plan notes.txt|zz', 'quarterly plan.md|zz/inner'], 'quarterly plan.md']);
+    fs.writeFileSync(`${folder}/zz/plan b.md`, 'x\n');
+    await ev(`window.dispatchEvent(new Event('focus'))`); await wait(500);
+    check('a file made in the background joins the matches on focus', (await rows())[0], 'plan b.md|zz');
+    await key('Escape'); await wait(300);
+    check('Escape empties the box, brings the tree back and returns to the text', [await ev(`document.getElementById('file-filter').value`), await ev(`document.querySelectorAll('#file-list li.dir').length`) >= treeBefore, await ev(`literalView.dom.contains(document.activeElement)`)], ['', true, true]);
+    await ev(`document.getElementById('sidebar-collapse').click()`);
+    await menu('find-file'); await wait(200);
+    check('Find File in Folder shows the sidebar and puts the cursor in the box', await ev(`!document.getElementById('sidebar').classList.contains('hidden') && document.activeElement.id === 'file-filter'`), true);
+    await typeIn('plan');
+    await menu('rename'); await wait(400);
+    check('Rename while searching goes back to the tree, where the name is edited', [await ev(`document.getElementById('file-filter').value`), await ev(`(document.querySelector('#file-list input.rename') || {}).value`)], ['', 'quarterly plan.md']);
+    await ev(`document.querySelector('#file-list input.rename').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); await wait(200);
+    await open(links); await wait(300);
+  }
+
   await ev(`document.getElementById('sidebar-collapse').click()`);
   await menu('rename'); await wait(300);
   check('File > Rename shows the sidebar it edits in', await ev(`!document.getElementById('sidebar').classList.contains('hidden') && !!document.querySelector('#file-list input.rename')`), true);
